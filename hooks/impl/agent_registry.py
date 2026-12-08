@@ -11,9 +11,11 @@ asks on Write/Edit of it (a removal of lines is allowed, an added line is not).
 Hook: PostToolUse for Write (a new file) and for Bash / PowerShell (the upload answer of the local server and the
 pruning of entries whose file is gone).
 - Write: the tool result must be `type: "create"` (an overwrite is not recorded), the path has a model extension
-  (hooks.model_extensions) and the file exists now.
-- Bash / PowerShell: a curl to an `/api/` address with a JSON answer that has `saved` or `path` (absolute, with a model
-  extension, existing file) - recorded. Every Bash / PowerShell result also prunes the entries whose file is gone.
+  (hooks.model_extensions), the file exists now and was created at most RECENT_SECONDS ago.
+- Bash / PowerShell: one plain curl upload (-F, --form, -T, --upload-file, --data-binary @file) to 127.0.0.1,
+  localhost or [::1] under /api/, with no chain, pipe, echo or substitution; its JSON answer with `saved` or `path`
+  (absolute, with a model extension, existing and recently created) is recorded. Every Bash / PowerShell result also
+  prunes the entries whose file is gone.
 - Each entry: {"path": "<as the tool wrote it>", "by": "Write" | "server", "at": "<ISO time>"}.
 
 Fail-open: any error - silence. Nothing is raised to the hook runner.
@@ -31,7 +33,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 REGISTRY_NAME = "agent-created.jsonl"
-API_CALL = re.compile(r"\bcurl\b.*/api/", re.I | re.S)
+RECENT_SECONDS = 600  # a file counts as created by the agent only when it is at most this old at the hook
+# Only one plain curl upload to a local server: no chains, pipes, echo/printf, substitutions or redirections.
+SINGLE_CURL = re.compile(r"^\s*curl\s[^;|&`$<>\n\r]*$", re.I)
+LOCAL_API = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/api/", re.I)
+UPLOAD_FLAG = re.compile(r"(?:^|\s)(?:-F|--form|--form=\S*|-T|--upload-file|--data-binary\s*=?\s*@)\S*", re.I)
 JSON_FIELD = re.compile(r'"(saved|path)"\s*:\s*"((?:[^"\\]|\\.)+)"')
 
 
@@ -72,10 +78,38 @@ def _write(cfg, entries: list[dict]) -> None:
     path.write_text(body, encoding="utf-8")
 
 
+def _created_at(path: str) -> float | None:
+    """Creation time: st_ctime on Windows, st_birthtime where the system has it, else st_mtime. None - no file."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if os.name == "nt":
+        return st.st_ctime
+    return getattr(st, "st_birthtime", None) or st.st_mtime
+
+
+def is_recent(path: str, now: float | None = None) -> bool:
+    """The file exists and was created at most RECENT_SECONDS before now (an old file is the owner's, not the agent's)."""
+    created = _created_at(path)
+    if created is None:
+        return False
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    return now - created <= RECENT_SECONDS
+
+
+def is_single_upload(cmd: str) -> bool:
+    """One curl command, to a local server under /api/, that uploads a file (-F, --form, -T, --upload-file,
+    --data-binary @file). A GET or a chain with echo/printf is not an upload and records nothing."""
+    if not SINGLE_CURL.match(cmd or ""):
+        return False
+    return bool(LOCAL_API.search(cmd)) and bool(UPLOAD_FLAG.search(cmd))
+
+
 def record(cfg, path: str, by: str) -> bool:
-    """Adds an existing model file created by the agent. True when a line was added."""
+    """Adds an existing, recently created model file the agent made. True when a line was added."""
     ext = _model_ext(cfg)
-    if ext is None or not path or not ext.search(path) or not os.path.isfile(path):
+    if ext is None or not path or not ext.search(path) or not os.path.isfile(path) or not is_recent(path):
         return False
     entries = read_entries(cfg)
     if any(_same(e["path"], path) for e in entries):
@@ -134,7 +168,7 @@ def handle(data: dict, cfg) -> list[str]:
             added.append(path)
     elif tool in ("Bash", "PowerShell"):
         cmd = str(tin.get("command") or "")
-        if API_CALL.search(cmd):
+        if is_single_upload(cmd):
             for path in server_paths(_output_text(resp)):
                 if record(cfg, path, "server"):
                     added.append(path)

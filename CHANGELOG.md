@@ -3,13 +3,14 @@
 ## 0.10.31
 
 - Agent-created model files: the new hook `agent_registry.py` records in `<paths.state_dir>/agent-created.jsonl` the
-  model files the agent created - a Write that made a new file (`type: create`), or a server answer with an absolute
-  `saved` / `path` after a curl to `/api/`. A plain `rm` of a recorded file needs no question; unrecorded files stay
-  read-only. The hook drops entries whose file is gone. The model cannot add lines: shell writes to the registry are
-  denied, and an Edit or Write that adds a line asks the owner (removing lines is allowed).
-- Owner's yes with quoted paths: the approval word and the negation are read from the owner's own words (quotes, `> `
-  lines, «...», "...", backticks left out). A quote in front of "yes, delete" no longer pushes the word out of the head
-  of the reply, and a quoted negative sentence is not a no. Paths in «» and other typographic quotes are recognized.
+  model files the agent created - a Write that made a new file (`type: create`) created at most 10 minutes earlier, or
+  the answer of one plain curl upload (-F, --form, -T, --upload-file, --data-binary @file) to 127.0.0.1, localhost or
+  [::1] under `/api/`, with no chain, pipe, echo or substitution. A plain `rm` of a recorded file needs no question;
+  unrecorded files stay read-only. The hook drops entries whose file is gone. The model cannot add lines: shell writes
+  to the registry are denied, and an Edit or Write that adds a line asks the owner (removing lines is allowed).
+- Owner's yes: the approval word must start a line, and that line must have no negation (quoted parts left out). The
+  paths may stand in that line or in up to 3 non-empty lines above it, so a pasted block followed by "yes, delete" on
+  its own line is recognized. Quotes do not hide a path, and both slashes and any drive-letter case match.
 - Tests: `tests/test_agent_registry.py` (recorded and unrecorded files, server answers, registry protection, the
   owner's yes with quoted and differently slashed paths).
 

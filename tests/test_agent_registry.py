@@ -1,4 +1,3 @@
-# LOCAL-OK: light plugin tests, vm.sh does not sync claude-orchestra
 """agent_registry.py: the agent deletes only the model files it created; the owner's yes works with quoted paths.
 
 Covered: a file created by Write (type create) and a file from a server answer are recorded and a plain rm of them
@@ -197,7 +196,7 @@ P = r"D:\models\Archive\2026\probe_box.stl"
     f"«{P}»\n\nда удали",
     f"> Файл не удалён: {P}\n\nда удали",
     f"да удали {P.replace(chr(92), '/')}",
-    f"да удали {P.replace('G:', 'g:')}",
+    f"да удали {P.replace('D:', 'd:')}",
 ])
 def test_yes_with_the_path_named_or_quoted_lifts_the_marker_once(tmp_path, reply):
     cfg, _ = project(tmp_path)
@@ -208,4 +207,99 @@ def test_yes_with_the_path_named_or_quoted_lifts_the_marker_once(tmp_path, reply
 def test_yes_naming_another_path_does_not_lift_the_marker(tmp_path):
     cfg, _ = project(tmp_path)
     tr = session(tmp_path, [("user", "да удали D:/models/probe.stl", 1)])
-    assert shell_allowed(cfg, f"rm -f 'G:/models/other.stl'{MARK}", tr) is False
+    assert shell_allowed(cfg, f"rm -f 'D:/models/other.stl'{MARK}", tr) is False
+
+
+# --- only a fresh file from one plain upload curl is recorded ------------------------------------------------------
+
+LOCAL = "http://127.0.0.1:8790/api/jobs"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"curl -s -X POST {LOCAL} -F file=@x.stl; echo '{{\"path\": \"%s\"}}'",
+    f"curl -s {LOCAL} -F file=@x.stl && echo '{{\"path\": \"%s\"}}'",
+    f"echo '{{\"saved\": \"%s\"}}' && curl -s {LOCAL} -F file=@x.stl",
+    f"printf '{{\"saved\": \"%s\"}}' | curl -s {LOCAL} -F file=@x.stl",
+    f"curl -s {LOCAL} -F file=@x.stl > /dev/null; echo $(cat %s)",
+])
+def test_chain_or_substitution_around_the_upload_records_nothing(tmp_path, cmd):
+    cfg, _ = project(tmp_path)
+    path = model(tmp_path, "chain_target.stl")
+    answer = json.dumps({"saved": str(path)})
+    assert agent_registry.handle(post_bash(cmd % fwd(path), answer), cfg) == []
+    assert shell_allowed(cfg, f'rm -f "{fwd(path)}"') is False
+
+
+def test_get_of_a_list_with_an_existing_foreign_path_records_nothing(tmp_path):
+    cfg, _ = project(tmp_path)
+    foreign = model(tmp_path, "owner_scene_item.stl")  # the owner's file, returned by a GET list
+    answer = json.dumps({"items": [{"path": str(foreign)}]})
+    cmd = "curl -s http://127.0.0.1:8790/api/scenes"
+    assert agent_registry.handle(post_bash(cmd, answer), cfg) == []
+    assert shell_allowed(cfg, f'rm -f "{fwd(foreign)}"') is False
+
+
+def test_upload_to_a_remote_host_records_nothing(tmp_path):
+    cfg, _ = project(tmp_path)
+    path = model(tmp_path, "remote_answer.stl")
+    cmd = "curl -s https://example.org/api/jobs -F file=@x.stl"
+    assert agent_registry.handle(post_bash(cmd, json.dumps({"saved": str(path)})), cfg) == []
+
+
+def test_old_file_from_upload_records_nothing(tmp_path, monkeypatch):
+    cfg, _ = project(tmp_path)
+    path = model(tmp_path, "old_upload.stl")
+    old = datetime.now(timezone.utc).timestamp() - 3600
+    monkeypatch.setattr(agent_registry, "_created_at", lambda p: old)
+    cmd = f"curl -s {LOCAL} -F file=@x.stl"
+    assert agent_registry.handle(post_bash(cmd, json.dumps({"saved": str(path)})), cfg) == []
+
+
+def test_old_file_from_write_records_nothing(tmp_path, monkeypatch):
+    cfg, _ = project(tmp_path)
+    path = model(tmp_path, "old_write.stl")
+    old = datetime.now(timezone.utc).timestamp() - 3600
+    monkeypatch.setattr(agent_registry, "_created_at", lambda p: old)
+    assert agent_registry.handle(post_write(path), cfg) == []
+
+
+def test_fresh_file_from_write_is_recorded(tmp_path):
+    cfg, _ = project(tmp_path)
+    path = model(tmp_path, "fresh_write.stl")
+    assert agent_registry.is_recent(str(path)) is True
+    assert agent_registry.handle(post_write(path), cfg) == [str(path)]
+
+
+# --- the owner's yes: the approval line, a pasted block above it ---------------------------------------------------
+
+def test_pasted_block_then_yes_line_with_path_above_lifts_the_marker(tmp_path):
+    cfg, _ = project(tmp_path)
+    reply = ("Сцена для Артура. Скрины из проверки, сохранены вместе с отчётом.\n"
+             "Тестовый файл D:\\models\\Archive\\2026\\probe_box.stl не нужен после проверки.\n"
+             "Список кадров прилагаю отдельно.\n"
+             "да удали. Измени хук чтобы мог удалять сам")
+    tr = session(tmp_path, [("assistant", "Скрины остались, удалять?", 2), ("user", reply, 1)])
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/2026/probe_box.stl'" + MARK, tr) is True
+
+
+def test_path_four_lines_above_the_yes_line_is_not_named(tmp_path):
+    cfg, _ = project(tmp_path)
+    reply = ("Файл D:/models/Archive/probe_box.stl\n"
+             "строка 1\nстрока 2\nстрока 3\n"
+             "да удали")
+    tr = session(tmp_path, [("user", reply, 1)])
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/probe_box.stl'" + MARK, tr) is False
+
+
+def test_negation_on_the_yes_line_refuses_even_with_path_above(tmp_path):
+    cfg, _ = project(tmp_path)
+    reply = "Файл D:/models/Archive/probe_box.stl\nне удаляй, да"
+    tr = session(tmp_path, [("user", reply, 1)])
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/probe_box.stl'" + MARK, tr) is False
+
+
+def test_approval_word_not_at_line_start_does_not_count(tmp_path):
+    cfg, _ = project(tmp_path)
+    reply = "Файл D:/models/Archive/probe_box.stl\nсделай так, да удали его"
+    tr = session(tmp_path, [("user", reply, 1)])
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/probe_box.stl'" + MARK, tr) is False

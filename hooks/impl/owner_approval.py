@@ -114,7 +114,27 @@ def _question_lines(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if "?" in line and DELETE_VERB.search(line))
 
 
-APPROVAL_HEAD = 60  # the approval word stands at the start of the owner's reply (a yes inside a later clause is no yes)
+APPROVAL_HEAD = 60  # the approval word starts its line; the head checked is the line's first characters
+PATH_ABOVE = 3  # the paths of the approval may stand in the approval line or in this many non-empty lines above it
+
+
+def _approval_window(owner: str, words: list[str]) -> str | None:
+    """Text for the path check: the approval line and up to PATH_ABOVE non-empty lines directly above it. The approval
+    word stands in the first APPROVAL_HEAD characters of a line, and that line has no negation (quoted parts left
+    out). A pasted block above the approval line may hold paths and any words. None - no such line."""
+    lines = owner.splitlines()
+    for i, line in enumerate(lines):
+        bare = _bare(line)
+        if not bare.strip():
+            continue
+        head = bare.strip()[:APPROVAL_HEAD]
+        if not any(re.match(re.escape(w) + r"(?!\w)", head, re.I) for w in words):
+            continue  # the approval word starts the line (a yes inside a later clause is no yes)
+        if _negated(bare):
+            continue
+        above = [ln for ln in lines[:i] if ln.strip()][-PATH_ABOVE:]
+        return "\n".join(above + [line])
+    return None
 SHORT_REPLY = 200  # a longer reply approves only the paths it names itself (not the assistant's question)
 
 
@@ -156,18 +176,16 @@ def evidence(payload: dict | None, cfg, now: float | None = None) -> dict | None
         now = time.time() if now is None else now
         if ts is None or now - ts > float(cfg.get("guard.owner_approval_minutes")) * 60 or now - ts < -60:
             return None
-        bare = _bare(owner)
-        if _negated(bare):
-            return None
-        head = bare.strip()[:APPROVAL_HEAD]
-        if not any(re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", head, re.I) for w in _words(cfg)):
+        window = _approval_window(owner, _words(cfg))
+        if window is None:
             return None
         full = ""
         for e in reversed(entries[:idx]):
             if e.get("type") == "assistant" and not e.get("isSidechain") and _text(e).strip():
                 full = _text(e)
                 break
-        return {"owner": owner, "assistant": _question_lines(full), "assistant_full": full if "?" in full else "",
+        return {"owner": owner, "window": window, "assistant": _question_lines(full),
+                "assistant_full": full if "?" in full else "",
                 "short": len(owner.strip()) <= SHORT_REPLY, "key": _key(entries[idx])}
     except Exception:
         return None
@@ -183,7 +201,7 @@ def approved(payload: dict | None, cfg, paths: list[str], now: float | None = No
         return False
     if not paths:
         return _command_asked(command, ev)
-    texts = [ev["owner"], ev["assistant"]] if ev["short"] else [ev["owner"]]
+    texts = [ev["window"], ev["assistant"]] if ev["short"] else [ev["window"]]
     return all(_named(str(p), texts) for p in paths)
 
 

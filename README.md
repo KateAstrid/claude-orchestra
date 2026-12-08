@@ -103,8 +103,9 @@ folders as read-only. The default extension list is empty (no file type is prote
 `["psd", "sqlite"]`, to protect the files you care about. The same list decides which files the own-test registry
 (`<paths.state_dir>/own-test-files.txt`) may delete. A second registry, `<paths.state_dir>/agent-created.jsonl`, is
 written by the hook `agent_registry.py` only: it lists the model files the agent itself created (a Write that created
-a new file, or a server answer with `saved` / `path`). A plain `rm` of a listed file needs no question; a file that is
-not listed stays read-only. Entries are dropped by the hook when the file is gone. The model cannot add lines (shell
+a new file created at most 10 minutes earlier, or the answer of one plain curl upload to a local `/api/` address with
+`saved` / `path`; a chain, a pipe, echo or a GET records nothing). A plain `rm` of a listed file needs no question; a
+file that is not listed stays read-only. Entries are dropped by the hook when the file is gone. The model cannot add lines (shell
 writes are denied, an added line by Edit or Write asks the owner; removing lines is allowed).
 
 Names of a particular project are settings, not plugin code; all defaults are empty:
@@ -382,12 +383,12 @@ is; writes to `output/`, the temp folder and untracked files pass. Remote branch
 unless `guard.allow_remote_branch_delete` is true. The `# owner-approved` marker lifts "ask the owner" decisions, model
 file and recursive-delete bans, and an own-test registry write, but only with the owner's evidence in the session:
 his last real prompt (origin `human`, not a summary or a notification) is at most `guard.owner_approval_minutes` old
-(30), has an approval word from `guard.owner_approval_words` within its first 60 characters, and has no negation (no,
-not, don't). Quoted parts do not count for the approval word and the negation: `> ` lines, «...», "..." and `...` are
-left out of that check, so a quote in front of "yes, delete" does not block it, and a quoted «file was not deleted» is
-not a no. Every path of the action must be the same path (exact after normalization) as a token of that prompt, quotes
-included, or of the assistant message just before it when that message asks about deleting or overwriting the path. The
-path matches with either slash and with any case of the drive letter. A prompt longer than 200 characters approves
+(30), and has a line that starts with an approval word from `guard.owner_approval_words` (in its first 60 characters)
+with no negation on that line (no, not, don't). Quoted parts (`> ` lines, «...», "...", `...`) are left out of that
+check, so a quoted «file was not deleted» is not a no. Every path of the action must be the same path (exact after
+normalization) as a token of that approval line or of the up to 3 non-empty lines directly above it (a pasted block
+can sit there), or of the assistant message just before the prompt when that message asks about deleting or overwriting
+the path. Quotes count as text for the path. The path matches with either slash and with any case of the drive letter. A prompt longer than 200 characters approves
 only the paths it names itself. A command without paths needs its own text in the
 prompt or in that question. One yes lifts one command: the reply is then spent (state file
 `owner-approval-used.json`). Outside bypassPermissions a lifted command is an ask in the confirmation window. The

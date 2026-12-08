@@ -27,6 +27,7 @@ hooks/impl/self_learning.py
 hooks/impl/start_work_scope.py
 skills/executor/SKILL.md
 skills/orchestrator/SKILL.md
+tests/test_agent_registry.py
 tests/test_ask_on_user_order.py
 tests/test_audit_approval_guard_tail.py
 tests/test_audit_behaviour.py

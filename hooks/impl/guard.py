@@ -31,8 +31,8 @@ import cmdparse  # noqa: E402  (linear tokenizer: words, quotes, wrappers)
 import deletion  # noqa: E402  (deletion rules: remote:, masks, own test-file registry)
 import shell_repo_writes  # noqa: E402  (shell writes into tracked git files; guard.shell_repo_writes)
 import guard_decision  # noqa: E402  (ask / deny output for decisions left to the owner)
-import owner_approval  # noqa: E402
-import agent_registry  # noqa: E402  (files the agent created: a plain rm of them needs no question, 0.10.31)  (the owner's recent yes in chat: evidence for the marker, 0.10.23)
+import owner_approval  # noqa: E402  (the owner's recent yes in chat: evidence for the marker, 0.10.23)
+import agent_registry  # noqa: E402  (files the agent created: a plain rm of them needs no question, 0.10.31)
 
 MAX_COMMAND_CHARS = 65536  # a longer command is refused without parsing (the parser is linear; this bounds the work)
 # The model does not write the protected settings from shell either (Edit/Write: class_start_guard.py)
