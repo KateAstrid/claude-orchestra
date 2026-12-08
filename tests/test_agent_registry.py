@@ -313,3 +313,26 @@ def test_approval_line_with_its_own_path_approves_only_that_path(tmp_path):
     assert shell_allowed(cfg, "rm -f 'D:/models/Archive/b.stl'" + MARK, tr) is True
 
 
+def test_prohibition_line_with_a_path_above_a_bare_yes_approves_nothing_from_it(tmp_path):
+    cfg, _ = project(tmp_path)
+    reply = "не трогай D:/models/Archive/a.stl\nда удали"
+    tr = session(tmp_path, [("user", reply, 1)])
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/a.stl'" + MARK, tr) is False
+
+
+def test_prohibition_and_path_in_one_line_exclude_the_whole_line(tmp_path):
+    cfg, _ = project(tmp_path)
+    reply = "оставь D:/models/Archive/a.stl, D:/models/Archive/b.stl не нужен\nда удали"
+    tr = session(tmp_path, [("user", reply, 1)])
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/a.stl'" + MARK, tr) is False
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/b.stl'" + MARK, tr) is False
+
+
+def test_plain_negation_with_a_path_above_still_counts_as_the_pasted_block(tmp_path):
+    cfg, _ = project(tmp_path)
+    reply = ("Тестовый файл D:/models/Archive/probe_box.stl не нужен после проверки.\n"
+             "да удали")
+    tr = session(tmp_path, [("user", reply, 1)])
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/probe_box.stl'" + MARK, tr) is True
+
+

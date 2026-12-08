@@ -118,6 +118,16 @@ APPROVAL_HEAD = 60  # the approval word starts its line; the head checked is the
 PATH_ABOVE = 3  # the paths of the approval may stand in the approval line or in this many non-empty lines above it
 
 
+FORBID = re.compile(r"(?<!\w)(?:не трогай|не удаляй|не стирай|оставь|сохрани|keep|don'?t delete|do not delete"
+                    r"|don'?t touch|do not touch)(?!\w)", re.I)
+
+
+def _forbids_path(line: str) -> bool:
+    """A line with a prohibition of deletion or touch (the list in FORBID) and a path in it. Such a line is never a
+    source of approval above the yes line; a plain negation ("не нужен") does not count."""
+    return FORBID.search(line) is not None and PATH_WORD.search(line) is not None
+
+
 def _approval_window(owner: str, words: list[str]) -> str | None:
     """Text for the path check: the approval line and up to PATH_ABOVE non-empty lines directly above it. The approval
     word stands in the first APPROVAL_HEAD characters of a line, and that line has no negation (quoted parts left
@@ -134,7 +144,7 @@ def _approval_window(owner: str, words: list[str]) -> str | None:
             continue
         if PATH_WORD.search(line):
             return line  # the approval line names its own paths: only they are approved, not the lines above
-        above = [ln for ln in lines[:i] if ln.strip()][-PATH_ABOVE:]
+        above = [ln for ln in lines[:i] if ln.strip() and not _forbids_path(ln)][-PATH_ABOVE:]
         return "\n".join(above + [line])
     return None
 SHORT_REPLY = 200  # a longer reply approves only the paths it names itself (not the assistant's question)
