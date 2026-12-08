@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.31
+
+- Agent-created model files: the new hook `agent_registry.py` records in `<paths.state_dir>/agent-created.jsonl` the
+  model files the agent created - a Write that made a new file (`type: create`), or a server answer with an absolute
+  `saved` / `path` after a curl to `/api/`. A plain `rm` of a recorded file needs no question; unrecorded files stay
+  read-only. The hook drops entries whose file is gone. The model cannot add lines: shell writes to the registry are
+  denied, and an Edit or Write that adds a line asks the owner (removing lines is allowed).
+- Owner's yes with quoted paths: the approval word and the negation are read from the owner's own words (quotes, `> `
+  lines, «...», "...", backticks left out). A quote in front of "yes, delete" no longer pushes the word out of the head
+  of the reply, and a quoted negative sentence is not a no. Paths in «» and other typographic quotes are recognized.
+- Tests: `tests/test_agent_registry.py` (recorded and unrecorded files, server answers, registry protection, the
+  owner's yes with quoted and differently slashed paths).
+
 ## 0.10.30
 
 - Public push guard (`public_push.py`, key `public_push.repos`): a `git push` to a listed public repository is denied

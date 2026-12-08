@@ -31,11 +31,13 @@ import cmdparse  # noqa: E402  (linear tokenizer: words, quotes, wrappers)
 import deletion  # noqa: E402  (deletion rules: remote:, masks, own test-file registry)
 import shell_repo_writes  # noqa: E402  (shell writes into tracked git files; guard.shell_repo_writes)
 import guard_decision  # noqa: E402  (ask / deny output for decisions left to the owner)
-import owner_approval  # noqa: E402  (the owner's recent yes in chat: evidence for the marker, 0.10.23)
+import owner_approval  # noqa: E402
+import agent_registry  # noqa: E402  (files the agent created: a plain rm of them needs no question, 0.10.31)  (the owner's recent yes in chat: evidence for the marker, 0.10.23)
 
 MAX_COMMAND_CHARS = 65536  # a longer command is refused without parsing (the parser is linear; this bounds the work)
 # The model does not write the protected settings from shell either (Edit/Write: class_start_guard.py)
-PROTECTED_FILE = re.compile(r"orchestra\.json|delete-allow\.txt|own-test-files\.txt|presence\.json|public_review\.jsonl", re.I)
+PROTECTED_FILE = re.compile(r"orchestra\.json|delete-allow\.txt|own-test-files\.txt|presence\.json|public_review\.jsonl"
+                            r"|agent-created\.jsonl", re.I)
 
 
 def norm(p: str) -> str:
@@ -642,7 +644,8 @@ def check(cmd: str, cfg, cwd: str | None = None, payload: dict | None = None) ->
         ext_re = (re.compile(r"\.(?:" + "|".join(re.escape(e) for e in ext_list) + r")(?![\w])", re.I)
                   if ext_list else None)
         exempt = [norm(x) for x in cfg.get("hooks.model_exempt_dirs")]
-        reg_lines = read_lines(own_registry_path(cfg))
+        # own test files: the owner's registry (own-test-files.txt) and the files the agent created (agent_registry.py)
+        reg_lines = read_lines(own_registry_path(cfg)) + agent_registry.read_paths(cfg)
         forbidden = list(cfg.get("hooks.own_test_forbidden"))
         hits: list[str] = []
         for pipe in pipes:

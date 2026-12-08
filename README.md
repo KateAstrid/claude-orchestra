@@ -101,7 +101,11 @@ Recursive deletes pass only inside the roots listed in the allow-list file (`hoo
 deleted, moved or overwritten from the shell outside `hooks.model_exempt_dirs`; `hooks.protected_dirs` marks whole
 folders as read-only. The default extension list is empty (no file type is protected), so set your own, for example
 `["psd", "sqlite"]`, to protect the files you care about. The same list decides which files the own-test registry
-(`<paths.state_dir>/own-test-files.txt`) may delete.
+(`<paths.state_dir>/own-test-files.txt`) may delete. A second registry, `<paths.state_dir>/agent-created.jsonl`, is
+written by the hook `agent_registry.py` only: it lists the model files the agent itself created (a Write that created
+a new file, or a server answer with `saved` / `path`). A plain `rm` of a listed file needs no question; a file that is
+not listed stays read-only. Entries are dropped by the hook when the file is gone. The model cannot add lines (shell
+writes are denied, an added line by Edit or Write asks the owner; removing lines is allowed).
 
 Names of a particular project are settings, not plugin code; all defaults are empty:
 
@@ -369,6 +373,7 @@ Off by default (enable with `"hooks": {"<switch>": true}`):
 | migration_rule.py | PreToolUse Agent, SendMessage | denies waiving a "migrate what you touch" project rule (text and names from `migration_rule.*`) |
 | context_guard.py | PreToolUse SendMessage; UserPromptSubmit (`prompt`, arms the owner's `same agent:` waiver) | denies messages to an agent whose context grew past the limit; the waiver must come from the owner's prompt |
 | part_done_nudge.py | PostToolUse Bash | after a push by a large-context subagent: write the resume note and finish |
+| agent_registry.py | PostToolUse Write, Bash, PowerShell | records the model files the agent created (`agent-created.jsonl`) and drops the entries of deleted files |
 
 Writes to tracked files from the shell (`>`, `tee`, `sed -i`, `python -c "open(..., 'w')"`, `Set-Content`) are denied
 when `guard.shell_repo_writes` is true (it is off by default); use Edit/Write instead. An interpreter (python, node,
@@ -378,9 +383,12 @@ unless `guard.allow_remote_branch_delete` is true. The `# owner-approved` marker
 file and recursive-delete bans, and an own-test registry write, but only with the owner's evidence in the session:
 his last real prompt (origin `human`, not a summary or a notification) is at most `guard.owner_approval_minutes` old
 (30), has an approval word from `guard.owner_approval_words` within its first 60 characters, and has no negation (no,
-not, don't). Every path of the action must be the same path (exact after normalization) as a token of that prompt, or
-of the assistant message just before it when that message asks about deleting or overwriting the path. A prompt longer
-than 200 characters approves only the paths it names itself. A command without paths needs its own text in the
+not, don't). Quoted parts do not count for the approval word and the negation: `> ` lines, «...», "..." and `...` are
+left out of that check, so a quote in front of "yes, delete" does not block it, and a quoted «file was not deleted» is
+not a no. Every path of the action must be the same path (exact after normalization) as a token of that prompt, quotes
+included, or of the assistant message just before it when that message asks about deleting or overwriting the path. The
+path matches with either slash and with any case of the drive letter. A prompt longer than 200 characters approves
+only the paths it names itself. A command without paths needs its own text in the
 prompt or in that question. One yes lifts one command: the reply is then spent (state file
 `owner-approval-used.json`). Outside bypassPermissions a lifted command is an ask in the confirmation window. The
 questions file is no evidence. Parent folders, `.`, `..`, `~`, masks, variables and roots are never approved. Without

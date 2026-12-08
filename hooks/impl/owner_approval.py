@@ -37,8 +37,8 @@ IGNORED_PATHS = ("/dev/", "nul", "&1", "&2")
 NEGATION = re.compile(r"(?<!\w)(?:не|нет|no|not|never|нельзя)(?!\w)|don'?t|don’t", re.I)
 DELETE_VERB = re.compile(r"удал|стер|перезап|delete|remov|overwrit|erase|wipe", re.I)
 # a path inside a text: the characters around it end a token (start, space, quote, bracket, punctuation)
-LEFT_EDGE = r"(?:^|(?<=[\s\"'`(\[{<>=,;:]))"
-RIGHT_EDGE = r"/?(?=$|[\s\"'`)\]}<>,;:?!]|\.(?:\s|$))"
+LEFT_EDGE = r"(?:^|(?<=[\s\"'`(\[{<>=,;:«„“]))"
+RIGHT_EDGE = r"/?(?=$|[\s\"'`)\]}<>,;:?!»”“]|\.(?:\s|$))"
 FORBIDDEN_CHARS = set("*?$`[]{}")
 
 
@@ -94,6 +94,17 @@ def _named(path: str, texts: list[str]) -> bool:
     return any(pattern.search(_normalize(t)) for t in texts if t)
 
 
+QUOTED = re.compile(r"«[^»]*»|\"[^\"]*\"|`[^`]*`")
+QUOTE_LINE = re.compile(r"^[ \t]*>.*$", re.M)
+
+
+def _bare(text: str) -> str:
+    """The owner's own words: quoted parts (`> ` lines, «...», "...", `...`) left out. The approval word and the
+    negation are read from these words only: a quoted assistant sentence like «файл не удалён» is not the owner's
+    no, and a quote in front of `да удали` does not push the approval word out of the head of the reply."""
+    return QUOTED.sub(" ", QUOTE_LINE.sub(" ", text))
+
+
 def _negated(text: str) -> bool:
     return NEGATION.search(text) is not None
 
@@ -145,9 +156,10 @@ def evidence(payload: dict | None, cfg, now: float | None = None) -> dict | None
         now = time.time() if now is None else now
         if ts is None or now - ts > float(cfg.get("guard.owner_approval_minutes")) * 60 or now - ts < -60:
             return None
-        if _negated(owner):
+        bare = _bare(owner)
+        if _negated(bare):
             return None
-        head = owner.strip()[:APPROVAL_HEAD]
+        head = bare.strip()[:APPROVAL_HEAD]
         if not any(re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", head, re.I) for w in _words(cfg)):
             return None
         full = ""

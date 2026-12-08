@@ -30,7 +30,8 @@ sys.path.insert(0, str(HERE))
 ESCALATED_MIN = 3
 CONFIG_PARTS = (".claude", "orchestra.json")
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit")
-PROTECTED_NAMES = ("orchestra.json", "delete-allow.txt", "own-test-files.txt", "presence.json", "public_review.jsonl")
+PROTECTED_NAMES = ("orchestra.json", "delete-allow.txt", "own-test-files.txt", "presence.json", "public_review.jsonl",
+                   "agent-created.jsonl")
 
 
 def is_config(path) -> bool:
@@ -163,7 +164,8 @@ def registry_edit_approved(data: dict) -> bool:
         tool = data.get("tool_name")
         tin = data.get("tool_input") or {}
         path = tin.get("file_path")
-        if tool not in WRITE_TOOLS or not path or Path(str(path).replace("\\", "/")).name.lower() != "own-test-files.txt":
+        name = Path(str(path).replace("\\", "/")).name.lower() if path else ""
+        if tool not in WRITE_TOOLS or not path or name not in ("own-test-files.txt", "agent-created.jsonl"):
             return False
         p = Path(path)
         old_text = p.read_text(encoding="utf-8-sig") if p.is_file() else ""
@@ -174,7 +176,9 @@ def registry_edit_approved(data: dict) -> bool:
         added = [ln.strip() for ln in new_text.splitlines()
                  if ln.strip() and not ln.strip().startswith("#") and ln.strip() not in old_lines]
         if not added:
-            return True
+            return True  # a removal of lines is allowed without a question (agent_registry.py prunes the same way)
+        if name == "agent-created.jsonl":
+            return False  # only the hook adds lines to the registry of created files
         return owner_approval.approved(data, config.load(), added)
     except Exception:
         return False

@@ -27,8 +27,9 @@ orchestrator, or was launched as a background agent whose prompt starts with a `
   identical call. Do not end the turn with "waiting for ...": `run_in_background` and `Monitor` do not hold the turn, and
   their notification wakes the agent with a new turn (verified in practice). Do not lower check ceilings.
 - Model files (3D formats, see `hooks.model_extensions`) and user files marked "read only" must not be deleted or overwritten. If the agent created its own test file,
-  delete it afterwards with a separate `rm` on the exact path; if the file is outside the working copy, record its path in the
-  registry `own-test-files.txt` of the state folder.
+  delete it afterwards with a separate `rm` on the exact path. A file the agent created is recorded by the hook in
+  `agent-created.jsonl` of the state folder, and its plain `rm` needs no question; a file outside the working copy that the
+  owner wants deleted is named in the registry `own-test-files.txt` of the state folder (the owner edits it by hand).
 - Destructive git commands (`reset --hard`, `rebase`, `push --force`) are not executed; ask the orchestrator.
 - Project rules (CLAUDE.md and the project's rules files) apply; do not bypass hooks (`--no-verify` is forbidden).
 
