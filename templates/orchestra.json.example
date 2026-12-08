@@ -1,0 +1,101 @@
+{
+  "project": {
+    "main_copy": "",
+    "health_command": "",
+    "changelog_file": "",
+    "check_command": ""
+  },
+  "guard": {
+    "owner_approved_bypass": true,
+    "owner_approval_minutes": 30,
+    "owner_questions_file": "morning.md",
+    "allow_remote_branch_delete": false,
+    "shell_repo_writes": false,
+    "interpreter_writes": true,
+    "shell_repo_writes_exempt": ["output", "{tmp}", "*/.claude/errors", "**/.claude/errors/**"]
+  },
+  "public_push": {
+    "repos": [],
+    "private_words_file": "~/.claude/orchestra-private-words.txt"
+  },
+  "limitwake": {"enabled": false},
+  "cold_reader": {"extra_terms": []},
+  "command_evidence": {"check_text_blocks": false},
+  "self_learning": {"watch_paths": []},
+  "evidence": {"labels": ["CONFIRMED", "INFERENCE", "ASSUMPTION"]},
+  "clock": {"utc_offset": "", "city": "", "interval_minutes": 15},
+  "paths": {
+    "state_dir": "output/orchestrator",
+    "board": "output/orchestrator/board.md",
+    "tasks_dir": "Tasks",
+    "task_registry": "Tasks/README.md",
+    "errors_dir": ".claude/errors",
+    "ladder_dir": "docs/ladder"
+  },
+  "ladder": {
+    "enforce": false,
+    "classes_file": "docs/ladder/classes.md",
+    "min_level": {},
+    "class_start": {},
+    "exempt_agent_types": ["Explore", "Plan", "claude-code-guide", "statusline-setup", "web-fetch"],
+    "context_warn_tokens": 300000,
+    "ask_on_user_order": true
+  },
+  "ledger": {
+    "enabled": true,
+    "file": "output/orchestrator/requests.jsonl",
+    "grace_min": 10
+  },
+  "hooks": {
+    "protected_dirs": [],
+    "model_extensions": [],
+    "model_exempt_dirs": ["output", "tests/fixtures"],
+    "delete_allow_file": ".claude/hooks/delete-allow.txt",
+
+    "humanizer_guard": true,
+    "cold_reader": true,
+    "clock": true,
+    "code_claim_evidence": true,
+    "env_dump_guard": true,
+    "secret_file_dump_guard": false,
+    "api_secret_echo_guard": true,
+    "secret_in_temp": true,
+    "post_edit_check": true,
+    "start_work_scope": true,
+    "error_logger": true,
+    "diagnostic_evidence": true,
+    "self_learning": true,
+    "copyable_block": false,
+    "disk_space_evidence": false,
+    "clickup_offer": false,
+    "clickup_milestone": false,
+    "skill_advisor": false,
+    "publish_docs_guard": false,
+    "command_evidence": false,
+    "infra_question_docs_first": false,
+    "commit_checklist": false,
+    "staged_json_guard": false,
+    "fix_revert_check": false,
+    "migration_rule": false,
+    "context_guard": false,
+    "part_done_nudge": false
+  },
+  "queue": {
+    "slots": {"cpu_max_pct": 80, "mem_max_pct": 70},
+    "watchdog_task": ""
+  },
+  "machines": {
+    "build_host": "",
+    "build_user_dir": "",
+    "remote": {"enabled": false}
+  },
+  "page": {"port": 0},
+  "orphans": {"idle_minutes": 60},
+  "doctor": {"autoupdate_hint": true},
+  "hook_placement": {
+    "enabled": true,
+    "project_markers": [],
+    "plugin_repo": "",
+    "forbidden_in_plugin": []
+  }
+}

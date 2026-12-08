@@ -1,0 +1,4 @@
+{
+  "_comment": "Words and metaphors coined in the correspondence (the list grows in the project). On a page for others they are allowed only if explained on the same page; cold_reader.py shows every occurrence, a repeat of the same publication is skipped. Format: {\"pattern\": \"regular expression\", \"why\": \"explanation\"}.",
+  "terms": []
+}

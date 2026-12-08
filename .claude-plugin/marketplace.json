@@ -1,0 +1,15 @@
+{
+  "name": "claude-orchestra",
+  "owner": {"name": "Reactobus"},
+  "description": "Orchestration of parallel Claude Code sessions",
+  "plugins": [
+    {
+      "name": "orchestra-kit",
+      "source": "./",
+      "description": "Orchestrator and executor roles, a model ladder, a heavy-run queue, command guards (see README.md)",
+      "license": "MIT",
+      "keywords": ["claude-code", "plugin", "hooks", "orchestration", "agents", "workflow", "guardrails"],
+      "homepage": "https://github.com/Reactobus/claude-orchestra"
+    }
+  ]
+}

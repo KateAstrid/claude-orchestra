@@ -1,0 +1,482 @@
+# Changelog
+
+## 0.10.30
+
+- Public push guard (`public_push.py`, key `public_push.repos`): a `git push` to a listed public repository is denied
+  until the main session has read the full patch of the range (`scripts/public_review.sh show`) and approved the
+  printed hash (`approve`). Subagents cannot approve. Fail-closed when the check fails or Python is missing.
+- Private words: lines of `public_push.private_words_file` (outside the repository) in the pushed added lines,
+  commit messages or authors deny the push; the word is not printed.
+- CI: `scripts/public_tree_check.py` - forbidden strings (private project names, drive paths) in every tracked file,
+  and Cyrillic only in the files listed in `scripts/public_cyrillic_allow.txt`.
+- Tests: drive-letter paths in the placement and owner approval tests replaced by a neutral drive.
+
+## 0.10.29
+
+- Guard: ordinary commands no longer refused: `git commit -am "$(cat <<EOF ...)"`, `git push origin "$BRANCH"`,
+  reading `orchestra.json` with a redirect, heredoc text that names a git command, `ssh host x; pkill y` (the verbs
+  count only in the ssh part), `git restore --staged`, `grep "| rm" file.sh`, `curl -o` (only the output file is a
+  target), and a mask or a variable path with a non-model extension (`rm build/*.o`, `"$TMP/out.txt"`).
+- Guard: the protected settings (orchestra.json, delete-allow.txt, own-test-files.txt, presence.json) are refused by
+  their write targets: interpreter code (`python -c`, a heredoc) and `git checkout|restore -- <file>` included.
+- Owner approval: the approval word must start the reply (first 60 characters); a reply longer than 200 characters
+  approves only the paths it names itself; a command without paths needs its own text in the owner's reply or in the
+  assistant question; one yes lifts one command (state file `owner-approval-used.json`); outside bypassPermissions
+  the lift is an ask in the confirmation window.
+- Hooks: `ladder` and `infra_question_docs_first` use the shared `transcript.is_owner_prompt` (origin human).
+- Scripts: `lockq.sh watchd` finds its interpreter like `config.sh` (a Store stub named python3 is skipped).
+
+## 0.10.28
+
+- Scripts: `vm.sh clean` passes the work folder to the remote Python (its filter had an empty path); a slot's run limit
+  comes from the owner's record, not from the caller; a Git Bash run started from PowerShell or Python on Windows
+  (parent pid 1) is no longer taken for an orphan.
+- `lockq.sh watchd` replaces a watcher whose heartbeat is older than 120 s even if its pid is alive; `status` prints
+  the thresholds in use and says what to set when `queue.watchdog_task` is empty.
+- `config.sh` picks an interpreter only if it really runs (a Microsoft Store stub is skipped).
+- `orphans.py` compares against the remote's default branch and reads non-ASCII file names (`-z` status).
+- `memguard.ps1` recognises its project's processes with slashes normalised and case-insensitive; it restarts only the
+  process that listens on the page port.
+- `limitwake.py` starts a fresh state when the state file is damaged, skips records without a timestamp, and logs an
+  unexpected error instead of losing it.
+- `tts_cleanup.py` keeps its marker when a task or firewall rule could not be removed, so the next session tries again.
+- Docs: README, CONTRIBUTING, SECURITY and the skills agree on hook switches, Python version, hook events and the
+  report separator; commands for users use `"<plugin>/scripts/..."`; reporting a vulnerability uses the Security tab.
+- Tests and comments no longer name a private project, its paths, file names or task numbers. CI pins pytest and does
+  not keep checkout credentials.
+
+## 0.10.27
+
+- The `# owner-approved` marker counts only the owner's real prompt (origin `human`). Compact summaries, agent
+  notifications, command output and messages of other sessions are not the owner's words.
+- The questions file (`guard.owner_questions_file`) is no evidence any more: the model writes it. The key is retired
+  (a warning).
+- A path of the approval must be the same path as a whole token (after normalization: slashes, drive letter, case on
+  Windows), not a substring: `arm.stl` no longer matches `forearm.stl`. Parent folders, `.`, `..`, `~`, masks,
+  variables and roots are never approved.
+- The assistant message counts only when the path is on a line that asks about deleting or overwriting it.
+- A negation in the owner's prompt (no, not, don't, never) cancels the approval. `delete`, `удали`, `удаляй` are no
+  longer approval words (they name the action; "delete the debug print" is no yes to a deletion).
+- `guard.owner_approved_bypass` defaults to `false`: the marker is ignored until a project switches the key on.
+- Command parsing sees inside compound statements and brace blocks: `if ...; then`, `for ... do`, `while`, `else`,
+  `until`, `!`, `function`, `case`, `{ ... }` and PowerShell `if (...) { }`, `try { } catch { }`, `foreach (...) { }`.
+  Hard bans (git rewrite, `--no-verify`, recursive deletion, model files) apply to the commands inside them.
+>
+## 0.10.26
+
+- `ladder.class_start` values must be whole numbers. A string, `null` or a float is a config error (the notice names the
+  value and the defaults apply), and the guard of `.claude/orchestra.json` refuses such an edit with a text that names
+  the class. Before, the guard stayed silent and the ladder hook crashed on import.
+- The ladder journal is changed under a lock: `close`, `start`, `collect` and the Stop collection read and write the
+  journal inside the same lock as the hook appends. Parallel calls no longer drop rows.
+- `diagnostic-evidence.py` also checks the final answer of a subagent (SubagentStop), as it does the main reply.
+- The Stop loop mark is kept per agent (`agent_id` is part of the flag name): a subagent's block no longer silences the
+  main session's check on a repeat Stop in the same session.
+- The cold reader's prompt reminder needs a writing request or an audience phrase ("for the team"). A topic noun alone
+  ("open the document", "the error message") no longer triggers it.
+- Removed config keys that nothing read: `project.name`, `project.worktrees_parent`, `paths.guidance_file`,
+  `ladder.task_line`, `queue.slot_check_seconds`, `machines.night_hours`, `orphans.cpu_dead_minutes`. A file that still
+  has them gets the "unknown keys" notice once per session.
+- `part_done_nudge.py` also runs on PowerShell. `hook_placement.py` and `post_edit_check.py` also run on MultiEdit,
+  which their code already handles.
+
+## 0.10.25
+
+- New Stop hook `hooks/impl/deferral_guard.py` (switch `guard.deferral_check`, default `true`). In an orchestrator
+  session, when the last reply defers a task (`guard.deferral_words`, regular expressions) with a task number on the
+  same line and no reason on that line (a file path, "shared file", a dependency such as "depends on #N"), the stop
+  is blocked once. The check runs only while fewer than `guard.parallel_min` (6) executor attempts are running.
+- The orchestrator skill states the rule: defer a task only with a named reason, otherwise launch it now.
+
+## 0.10.24
+
+- Default approval words now include English `approve` and `approved` next to `yes`, `ok` and `delete`, and the
+  Russian words. The default of `guard.owner_approved_bypass` stays `true`.
+
+## 0.10.23
+
+- The `# owner-approved` marker works, with evidence. It lifts the model-file and recursive-delete bans, the ask
+  decisions and an own-test registry write, but only when the owner's last prompt is at most
+  `guard.owner_approval_minutes` (30) old, contains an approval word (`guard.owner_approval_words`), and every path of
+  the action occurs verbatim in that prompt, the assistant message before it, or `guard.owner_questions_file`
+  (`morning.md`). Without the evidence the marker does nothing. New module `hooks/impl/owner_approval.py`.
+  `guard.owner_approved_bypass` now defaults to `true` (the switch of the evidence rule).
+- Edit and Write of `own-test-files.txt` are allowed when the owner's evidence names every added path. Other protected
+  settings stay owner-only. The refusal text no longer advises a marker that an Edit cannot carry.
+- `sed -i` over a file: only the file words are checked. A `*` inside the sed script (markdown bold) is no mask.
+- Unknown-key notices for `heavy_local.*` (read by project hooks) and `project.*` are not errors. Other notices print
+  once per session (`doctor.py --hook` clears the mark at session start), not on every command.
+
+## 0.10.22
+
+- `guard.interpreter_writes` (default `true`): the ask rule for an interpreter writing a tracked git file can be
+  switched off. `false` - the rule is silent. Documented in the config template and the README.
+- The model ladder text in the compaction hook no longer names a private project path; it refers to the project's
+  ladder rules and the plugin README.
+
+## 0.10.21
+
+Final public audit fixes:
+
+- Interpreter writes into tracked git files are asked about, not run silently: `python` heredocs or `-c` with
+  `open(..., 'w')` / `Path(...).write_*`, `node -e` with `fs.writeFileSync` / `appendFileSync`, and `pwsh -c` with
+  `Set-Content` / `Out-File`. The check is on by default (no key) and returns "ask" (deny in bypass mode). Writes to
+  `output/`, the temp folder and untracked files pass. Reads pass.
+- `limitwake.py` is off by default (`limitwake.enabled`), reads and wakes only the sessions of the current project,
+  and passes the session names to the wake-up prompt as a JSON list.
+- Skills, README and two hook keyword lists no longer use wording from a private project (folder names, rules-folder
+  paths, domain words). Matching of incident and infrastructure questions is otherwise unchanged.
+
+## 0.10.20
+
+Behaviour fixes from the public audit (part 8):
+
+- `context_guard.py` finds the agent when the message is addressed by its name: the id is taken from the main session
+  journal (the Agent call with that `name` and its launch result). Before, a name bypassed the context limit.
+- The orchestrator mark of a session is kept in the state file (`transcript.mark_orchestrator`), set by a Skill call of
+  the orchestrator or an Agent launch with a `LADDER:` line. A Skill call older than the 4 MB journal tail no longer
+  hides the role at compaction.
+- The `same agent:` waiver is accepted only from the owner's prompt: a new UserPromptSubmit entry
+  (`context_guard.py prompt`) arms one allowed send. The same line in the model's own message does not count.
+- The `LADDER-OVERRIDE:` reason is read from the owner's last message only. A line the model wrote into its Agent prompt
+  no longer lifts the class start rule.
+- The auto-update hint names `DISABLE_AUTOUPDATER` when that environment variable turns plugin updates off.
+- `scripts/memguard.ps1` kills only processes that descend from this project's commands, and masks values after `=` and
+  after token/secret/password/key words in the logged command line.
+- Behaviour tests run each hook through its own input (JSON on stdin) in `tests/test_audit_part8.py`.
+
+## 0.10.19
+
+Behaviour fixes from the public audit (the last part of the list):
+
+- The compact gate is released by a Read only for the plugin's own `skills/orchestrator/SKILL.md`. A file with the same
+  path tail written by the model no longer clears the mark.
+- A leave-taking phrase ("до утра", "good night") switches the presence mode to away only when it opens or closes a
+  short message. A work instruction that contains the phrase in the middle keeps the mode.
+- Hook state has one folder rule (`config.state_dir()`) in all hooks. Files not written for 30 days are removed once per
+  session start (`doctor.py --hook`).
+- The auto-update hint also reads `known_marketplaces.json` next to the settings files.
+- `class_start_guard.py` is registered for `MultiEdit` (its code already handled it; `hooks.json` did not match it).
+- The README hook table lists `tts_cleanup.py` and the `class_start_guard.py` matcher is corrected.
+- `limitwake.py` skips session names that are not plain text before they reach the wake-up prompt.
+- Test fixtures use neutral ids (`task=101`...) instead of private task numbers.
+
+## 0.10.18
+
+- Code comments, docstrings and test names no longer carry private task numbers or dates. Three test files were
+  renamed to match: `test_ladder_audit_fixes.py`, `test_audit_tail_findings.py`, `test_owner_choice.py`.
+- Test data that uses ids as values (ladder fixtures) is unchanged; it does not name a task.
+
+## 0.10.17
+
+- Hook state (the ladder, presence, self-learning and the other state files) without `CLAUDE_PLUGIN_DATA` is kept in
+  `~/.claude/plugins/data/orchestra-kit`, one folder for all hooks. It was `TMPDIR` or `/tmp`, a shared folder.
+- The self-learning write check ignores redirections to descriptors and `/dev/null` (`2>&1`) and words inside quotes:
+  a read-only turn is no longer reported as "changed files".
+- Keys under `project.` in `orchestra.json` belong to the project and are not reported as unknown. The unknown-key
+  message keeps only letters, digits and `. _ -` of each name (40 characters at most).
+- The `language` key is removed: no hook read it.
+- Presence: a long run in bypassPermissions is denied through `guard_decision.verdict`, not left as a native `ask`.
+- The scheduler installer does not replace a job that does not run the plugin's launcher (`watchd-*.ps1`).
+- The guard message and a code comment no longer name a date of a private incident.
+- Ladder and queue code comments no longer name task numbers; README examples use neutral ids.
+
+## 0.10.16
+
+- The request ledger prints its output as ASCII and UTF-8 CLI output.
+- Stop-hook and ledger tests no longer depend on state left by earlier runs. The ledger shell wrapper is tested under
+  Git Bash on Windows.
+- The test workflow also runs on `fix/` branches.
+- Skills and README name the scripts through the plugin folder, not the repository root.
+- `scripts/vm.sh` refuses a machine address that starts with `-`.
+- The unused `language` key is removed from the README.
+- The compact gate, the class start guard and the plugin stale hook are documented as switch-less.
+
+## 0.10.15
+
+- CI annotates each failed pytest test with an error line (`scripts/ci_annotate.py`).
+
+## 0.10.14
+
+- The remote machine script is not run from the project. `orphans.py` calls `vm.sh status` only when the owner sets
+  `ORCHESTRA_VM_SCRIPT` (path to the plugin's `scripts/vm.sh`) in the user settings `env`; a copy in the project is
+  never run.
+- `vm.sh`: the work folder comes from `VM_WORK_WIN` / `machines.build_user_dir` (no fixed `C:/work`), and the Rust
+  crate built for a workspace is the setting `VM_RUST_CRATE` (default `rust/supporter_rs`).
+- The ladder refusal for a model outside haiku, sonnet, opus (for example `fable`) says how to allow the launch:
+  the owner names the model in their own last message. Covered by `tests/test_ask_on_user_order.py`.
+- Some comments in `deletion.py`, `guard.py` and `post_edit_check.py` no longer name private task numbers (the
+  rest of the list is still open).
+- GitHub Actions in `tests.yml` are pinned to full commit SHAs.
+
+## 0.10.13
+
+- Stop loop guard is per hook. `stop_hook_active` is shared by all Stop hooks, so one block silenced the checks of
+  the others. Now each hook marks its own block (`config.stop_block_mark`) and skips a repeat Stop only when it
+  blocked the previous one (`config.stop_loop_skip`). A new turn clears the marks. Covered by
+  `tests/test_stop_loop_guard.py`.
+- Matchers no longer name `MultiEdit` (not a Claude Code tool): `Write|Edit` only.
+- `hook_placement.py` timeout raised from 3 to 10 seconds (measured 0.26-2.03 s, a busy machine timed out silently).
+- `after_compact.py` and `presence.py` import with `from __future__ import annotations`: Python 3.9 no longer fails
+  at import (the README asks for 3.10+; 3.9 is still not supported for the whole plugin).
+## 0.10.12
+
+- Command guard parses commands into words (new `hooks/impl/cmdparse.py`): quotes are removed, `sh -c`, `bash -c`,
+  `eval`, `cmd /c`, `powershell -Command` and `ssh host '...'` are parsed one level deeper, `$( )` and backticks too.
+  The checks run on those words, not on regular expressions over the raw text. Parsing is linear in the length.
+- Recursive deletion is recognised in every spelling: `rm -r -f`, `rm -R`, `rm --recursive`, `rm -vrf`,
+  `Remove-Item -Recurse` (and abbreviations `-Rec`, `-r`), `rd /s`, `del /s`. Only the allowed roots pass.
+- Hook skipping: `--no-verify`, `--no-post-rewrite` (abbreviations too) and `git commit -n` are found through wrappers
+  and quotes. A variable or a substitution in a hook-running git command is refused.
+- Git: `git.exe` and quoted `"git"`, abbreviated long options (`--har`), clustered short options (`-fu`, `-fdx`),
+  `checkout -f`, `switch -f`, `restore :/`, `reset --merge`, `--keep`, `branch -fD`, `+refspec`, `--mirror`.
+  A git alias is checked by its value. The abort and continue options of the rebase command are allowed.
+- Text is no longer a command: `git commit -m "... --no-verify ..."`, `grep 'git push --force'` and `echo` pass.
+- Model files: any writing command counts (`truncate`, `tee`, `dd`, `install`, `unlink`, `sed -i`, `curl -o`,
+  `ln`, `rsync`, inline `python -c` / `powershell -c` with a write). Masks, quotes, variables and `..` are resolved
+  before the exemption check; a copy reads its source freely and is checked by its destination only. Protected
+  folders (`hooks.protected_dirs`) refuse everything inside them.
+- Endless streams: `/dev/zero`, `/dev/urandom`, `/dev/random` without a limiter are refused in any command (`grep`,
+  `xxd`, `dd`, `cat < /dev/zero`, after a comment). `yes` is refused unless its receiver is a package manager or
+  `head`.
+- Disk and reboot: after `&`, `shutdown -h`, `dd of=/dev/...`, `> /dev/sd...`, `\\.\PhysicalDrive` are refused.
+- Performance: a command over 65536 characters is refused without parsing; the guard hook has a 20 s timeout.
+- Tests: `tests/test_guard_entry.py` sends commands through the hook's own input (JSON on stdin), 92 cases, and checks
+  that a 10 000-character line runs in under a second.
+- CI: the workflow has `permissions: contents: read`. Actions are still pinned by tag (not by SHA).
+
+## 0.10.11
+
+- Ladder journal: parallel PostToolUse[Agent] hooks no longer lose records. A record is appended under a lock folder
+  (`attempts.jsonl.lock`, stale after 30 s) instead of read-all, append, replace. Eight launches in one message give
+  eight lines and no temp files.
+- Ladder journal: a broken line is skipped with a warning on stderr; the other lines are read. Before, one broken line
+  switched off the start check, the prompt check and the close-time record.
+- Ladder stop block: the close command names the plugin's `run.sh` by absolute path. Before, it named
+  `.claude/hooks/py.sh`, which exists only in the author's project (exit 127 elsewhere).
+- Class start guard: the flat key `"ladder.class_start"` counts (the higher start wins); a broken old file counts as
+  no starts; a broken new file is denied (it would drop the starts); the path matches in any letter case.
+- Protected settings: Edit/Write of `orchestra.json`, `delete-allow.txt`, `own-test-files.txt` and `presence.json` gives
+  `ask` (deny in bypassPermissions), and a shell write to them (redirect, tee, sed -i, cp, mv, rm, Set-Content and
+  similar) is blocked. The owner edits these files by hand.
+- Recursive deletion allow-list: a dot next to a backslash (`.\.`, which bash reads as `..`) is refused. Case is folded
+  on Windows only.
+- Plugin staleness warning: the version in use is read from `installed_plugins.json`; the cache folders are the fallback.
+  The hint says to run `/reload-plugins` (no window restart is needed).
+- Open, not changed: the ladder has 15 steps for haiku, sonnet and opus only; a launch with `model=fable` is refused
+  unless the owner names the model. Adding fable steps changes the ladder table - a decision for the owner.
+## 0.10.10
+
+- Ladder check is switchable: `ladder.enforce` (default `false`). With `false` the ladder only records attempts and
+  refuses no launch; a project that wants the refusals sets `true` in `.claude/orchestra.json`. The refusal text no
+  longer points at files of any particular project.
+- Public cleanup: private names and personal paths are removed from hooks, tests and scripts (task numbers in comments
+  are still to be removed); the
+  template `templates/orchestra.json.example` is neutral (empty paths, no watchdog task, no health command).
+- Plugin version is set only in `.claude-plugin/plugin.json` (the marketplace entry no longer repeats it).
+- SECURITY.md no longer tells reporters to use a private channel that is not enabled yet.
+- Shell scripts (`hooks/run.sh`, `scripts/*.sh`) are executable in git, so Linux and macOS runners can run them.
+- README: the auto-update snippet is a valid JSON object; install scope and the hook-count note are corrected.
+>
+## 0.10.9
+
+- Launcher (`hooks/run.sh`): an interpreter counts only if it really runs Python (the Microsoft Store stub `python3`
+  exits 49 and prints nothing). The order is `ORCHESTRA_PYTHON` (set by the owner) -> `py` -> `python3` -> `python`,
+  with Python 3.10+ preferred. The project's `.venv` is no longer used by default: a repository must not choose the
+  interpreter that runs on every event.
+- Guard hooks (`guard.py`, `deletion.py`, env and secret guards) answer with a PreToolUse deny and the reason when no
+  working interpreter exists; before, they passed silently. Other hooks still exit quietly.
+- The project check command (`project.check_command`) runs only when set in the owner's `~/.claude/orchestra.json`;
+  a value in the repository's `.claude/orchestra.json` is ignored.
+- `scripts/config.sh` uses the same interpreter order as `hooks/run.sh`.
+- `scripts/lockq.sh`: numbers read from queue state files are reduced to digits before any arithmetic.
+- Hooks: `SubagentStop` is registered for the evidence checks (diagnostic evidence, code claim evidence, secret in
+  temp, disk space evidence), so executor reports are checked too.
+- Tests: `tests/test_runtime_audit.py` runs the real launcher and hooks with the event JSON on stdin.
+>
+## 0.10.8
+
+- Ladder hook, owner's choice: the line `LADDER-OWNER-CHOICE: <20+ characters>` now lifts only the model,
+  effort and step checks (the pair is not one of the 15 steps, the step does not match the model and effort, the start
+  is above the class start). The class must still be in the class list, `ladder.min_level` still applies, and the
+  LADDER line is still required.
+- Ladder hook, owner's named model: a model name counts as the owner's order only outside quotes («», "",
+  '', ``), outside `<pasted_content ...>` blocks and outside quote lines (starting with `>`). The owner often pastes
+  back a model's answer that names models; that is not an order. A name only in such text gives the plain deny.
+- Test fix: the metadata test pinned the version 0.10.5; it now follows the plugin version.
+
+## 0.10.7
+
+- Request ledger (`hooks/impl/request_ledger.py`): in an orchestrator session every owner message that looks like a
+  request (a verb of a request in Russian or English, or a question mark) is appended to `output/orchestrator/requests.jsonl`
+  with the time, session id, the first 200 characters and `status: open`. Not recorded: task notifications, system
+  reminders, pasted quotes of the model's answer, short replies without a request ("ok", "yes", "thanks").
+- Closing: `bash <plugin>/scripts/ledger.sh close <id> --task <N> [--agent NAME] | --answered | --declined "why"`;
+  `ledger.sh list` shows the open rows. The closing line is appended; the file is never rewritten. The hooks print the
+  exact command with the plugin path.
+- Stop: an open request older than `ledger.grace_min` (default 10) minutes blocks the end of the turn once, with the list
+  and the close command (`stop_hook_active` is the loop guard). Silence when all are closed.
+- SessionStart (startup, compact): the open rows go into the context of an orchestrator session.
+- Config: `ledger.enabled` (default `true`), `ledger.file`, `ledger.grace_min`. Everything is fail-open.
+
+## 0.10.6
+
+- Ladder hook: when the owner's last message names the model of a refused launch (fable, opus, sonnet or haiku, any
+  case; Russian forms too), the refusal of the model, effort, step or class start is no longer a silent deny. In a
+  normal permission mode it is an `ask`: the owner sees a window and chooses. In `bypassPermissions` the docs show no
+  window for a hook's `ask`, so the hook denies with a request for AskUserQuestion (options: run as the user said, run
+  the ladder step, cancel). If the owner picks "run as the user said", the relaunch carries the line
+  `LADDER-OWNER-CHOICE: <20+ characters>`; the hook accepts it only when an AskUserQuestion answer follows the owner's
+  message in the transcript. Without a named model, a transcript read error, or `ladder.ask_on_user_order: false` -
+  the deny stays as before. Task-notifications and system reminders are not the owner's message.
+- Config: `ladder.ask_on_user_order` (default `true`).
+
+## 0.10.5
+
+- Auto-update hint: at session start (`doctor.py --hook`, not after a compaction) one line is shown when auto-update
+  of the plugin's marketplace is off: in `additionalContext` for the model and in `systemMessage` for the person. The
+  marketplace name comes from the cache path of the plugin (`plugins/cache/<marketplace>/...`). Auto-update is read
+  from `extraKnownMarketplaces.<name>.autoUpdate` in `~/.claude/settings.json`, `.claude/settings.json` and
+  `.claude/settings.local.json`; `true` in any of them, a broken file, or a switch `doctor.autoupdate_hint: false`
+  mean silence. The settings are never written. The README starts with the switch ("Turn on auto-update").
+- Compact gate: the compact mark is set only in an orchestrator session, that is when the transcript has a Skill call
+  with `orchestrator` in the name or an Agent launch whose prompt starts with `LADDER:` (main session only). A plain
+  chat after compaction is no longer blocked; no transcript or a read error - no mark. Reason: the 0.10.4 mark blocked
+  every agent launch in any session that had been compacted.
+- The gate's deny reason is in English (the plugin text is English).
+
+## 0.10.4
+
+- Compact gate: after context compaction the orchestrator must re-read its skill before it launches agents or sends
+  messages. `after_compact.py` writes a mark `compact-gate/<session_id>.json` in the plugin state folder. The new hook
+  `compact_skill_gate.py` (PreToolUse Agent and SendMessage, main session only - a subagent has `agent_id`) denies
+  while the mark stands; PostToolUse Skill (name contains `orchestrator`) or Read of `skills/orchestrator/SKILL.md`
+  removes it. Any error - allow. Reason: after the 0.10.2 reminder the orchestrator chose models by eye, outside the ladder.
+- Compact recovery text now carries the model ladder table (steps 1-5 haiku, 6-10 sonnet, 11-15 opus, with efforts)
+  and `ladder.class_start`, so the rules are in context without reading the file.
+- README: an Updating paragraph (auto-update of third-party marketplaces is off by default; manual update command;
+  `/reload-plugins` after an update).
+
+## 0.10.3
+
+- Ladder: a new guard `class_start_guard.py` (PreToolUse Write, Edit, MultiEdit) checks the edit of `.claude/orchestra.json`.
+  A new class with a start above 1 is denied. A raised start of an existing class is denied unless the live journal has
+  at least 3 escalated attempts of this class from a step below the new start. Lowering a start is always allowed. There
+  is no override: the start is raised by the user, by hand outside Claude. Shell writes to the file stay with
+  `guard.shell_repo_writes`. Reason: a project raised the starts of two new classes to 8 with no attempts, and nothing
+  checked the edit of the config.
+- Hooks: `plugin_stale.py` (PreToolUse Agent) warns once per session when the window runs hooks of an older version than
+  the newest installed one: restart the window. The warning appears only from this version on. Reason: a window started
+  at 01:13 kept the 0.10.0 hooks for hours after the 0.10.1 install, and nobody was told.
+
+## 0.10.2
+
+- Guard: a command that reads an unbounded stream (`tail`, `cat` or `tac` from `/dev/zero`, `/dev/urandom` or
+  `/dev/random`, `yes`, or a device read in a pipeline) is denied unless the same pipeline bounds it (`head -c N`,
+  `head -n N`, `dd ... count=N`). The reason names the replacement and `sleep 86400 | <command>` for holding stdin
+  open. Quoted text and heredoc bodies are not treated as commands. Reason: `tail -f /dev/zero` in Git Bash allocated
+  about 2.7 GB per second and exhausted the commit limit of a Windows machine within a minute.
+
+## 0.10.1
+
+- Ladder: `hook-pre` treated a launch without `run_in_background` as foreground and let it through. Claude Code does
+  not send that key in PreToolUse[Agent] in every session, so 0.10.0 checked nothing in a live session. Now only an
+  explicit `run_in_background: false` is foreground; a missing key counts as background. `hook-post` uses the same rule.
+- Ladder: the default of `ladder.exempt_agent_types` is the built-in helper types `Explore`, `Plan`,
+  `claude-code-guide`, `statusline-setup` and `web-fetch` (were empty). A project list in `orchestra.json` replaces the
+  default.
+
+## 0.10.0
+
+- Ladder: `hook-pre` checks every background agent, not only `general-purpose`. Before, an agent of another type
+  (for example a custom executor type) without a `LADDER:` line was launched unchecked. The type `fork` stays
+  unchecked for compatibility; new setting `ladder.exempt_agent_types` (default empty) lists further types to skip.
+- Ladder: new setting `ladder.class_start` (class -> starting step). A launch above the class's starting step is denied
+  unless the prompt names an escalated attempt of the same class (`prev=<attempt-id>`, the new step may be higher) or
+  carries a line `LADDER-OVERRIDE: <reason, 20+ characters>`. The reason is stored in the attempt record as `override`
+  and shown by `report`. A launch below the starting step is never refused.
+
+## 0.9.3
+
+- Guard: skipping git hooks is blocked. `--no-verify` (and `--no-post-rewrite`) on `git commit|merge|push|am|
+  cherry-pick|revert|rebase`, and `git commit -n` (also clustered, such as `-anm`), including chains (`&&`, `;`, pipes),
+  `git -C repo` and `git -c k=v` before the subcommand. Allowed: the flag inside quoted text or a heredoc, in
+  `echo`/`grep`, after `--`, and the dry-run `-n` of `git clean|add|push`.
+
+## 0.9.2
+
+- Guard: overriding `core.hooksPath` is blocked, because it switches off every git hook (commit-msg, pre-commit)
+  the same way `--no-verify` does. Blocked forms: `git -c core.hooksPath=...` (any value, any key case),
+  `git --config-env=core.hooksPath=...`, `git config [--local|--global|--worktree] core.hooksPath <value>`,
+  `git config --unset[-all] core.hooksPath`, and `GIT_CONFIG_PARAMETERS` / `GIT_CONFIG_KEY_<n>` naming hooksPath
+  in the command. Reads (`git config --get core.hooksPath`, `git config core.hooksPath`) stay allowed.
+
+## 0.9.1
+
+- The heavy-run queue (`scripts/lockq.sh`) runs on Linux and macOS as well as Windows. Everything that differs between
+  the systems moved into `scripts/lockq_plat.sh`: load (`/proc/stat` and `/proc/meminfo` on Linux, `top` and
+  `vm_stat` on macOS, `pwsh` on Windows), process liveness, process tree and CPU time (`/proc` or `ps`), tree kill
+  (stop all, then SIGKILL; `taskkill` on Windows), file times, listening port, priority. The memory cap
+  (`memcap.py`) and the memory guard stay Windows-only.
+- Fix: the queue treated a caller whose parent is pid 1 (a command run directly by `docker run`) as an orphan and
+  dropped it. The orphan rule now compares with the parent recorded at queueing.
+- New setting `machines.remote.commands`: the regular expression of commands that `lockq.sh run` sends to the remote
+  build machine. The built-in list of one project's build scripts is gone; the default is `pytest`,
+  `cargo build|test|clippy`, `npm [run] build|test`. Projects that relied on other names must list them.
+- New `scripts/queue_selftest.sh`: a live scenario of the queue (real load, three parallel slots, exit code, watcher
+  freeing a dead holder and killing a tree past its ceiling). CI runs it on Windows, Linux and macOS.
+- `lockq_test.sh`: the duplicate-name case waits for the slot instead of a fixed 1.5 s.
+
+## 0.9.0
+
+### Breaking: model formats and program names now come from config
+
+- `hooks.model_extensions` is empty by default (it used to list 3D-model formats), and the own-test deletion registry
+  uses this list instead of its own hard-coded one. A project that relied on the old default must list the extensions
+  itself, for example `"hooks": {"model_extensions": ["stl", "obj", "3mf", "lys", "lyt", "lymesh", "chitubox", "ctb"]}`.
+- `presence.py` no longer knows any program names. Add yours to `presence.mass_programs` (names), `presence.mass_commands`
+  (regular expressions) and, if needed, `presence.small_plan_script` / `presence.small_plan_ops`.
+- The hook `port_waiver.py` is now `migration_rule.py`, key `hooks.migration_rule` (off by default; the old key
+  `hooks.port_waiver` is still read). Its rule text, rule names and languages come from the `migration_rule` group
+  (`text`, `rule_names`, `from_lang`, `to_lang`, `extra_patterns`); without them only the generic phrases
+  ("migration deferred", "rule lifted") fire and the deny reason is neutral.
+- Comments and docstrings no longer cite task numbers, dates or a private error journal.
+
+### Other
+
+- README: quick start, "why" paragraphs with real hook and report output, hook switch names, troubleshooting;
+  requirements corrected (Python 3.10+; the heavy-run queue needs Windows with Git Bash and `pwsh`).
+- Docstrings no longer cite private decisions, dates or error-journal files.
+- The hooks run on Windows, Linux and macOS; CI runs the tests on all three. Line endings are normalized to LF
+  (`.gitattributes`; `*.ps1` stay CRLF).
+- Fix on Linux and macOS: the recursive-delete guard (allow list, own-test registry, secret-file scan) recognized only
+  Windows-style absolute paths; POSIX absolute paths are recognized now.
+- The `{tmp}` exemption of the shell-write guard compares real paths (macOS `/tmp` is a symlink to `/private/tmp`).
+- Tests: the isolation fixture also redirects the cached `tempfile` folder, so a test repository under pytest's
+  temp folder is not covered by the `{tmp}` exemption on Linux and macOS.
+- Windows: the hook smoke test (`scripts/smoke_hooks.py`) and the remote-machine check (`scripts/orphans.py`) run Git Bash
+  and not the WSL `bash.exe` from System32, which fails without an installed distribution. The choice is in
+  `scripts/gitbash.py`: `CLAUDE_CODE_GIT_BASH_PATH`, then `bash` on PATH outside System32 and WindowsApps, then the Git
+  for Windows folders.
+
+## 0.8.0 - first public release
+
+- Skills: orchestrator, executor, humanizer.
+- Model ladder: attempt log, per-class reports, step enforcement on agent launch, context-size metrics.
+- Shared queue for heavy runs (`scripts/lockq.sh`) with load-based slots and a watcher.
+- Protective hooks: destructive git, recursive deletes, protected models, environment and secret dumps, writes to
+  tracked files from the shell, remote branch deletion.
+- Evidence and writing hooks: diagnostic evidence, cold reader, humanizer guard, command evidence and others.
+- `doctor` against hooks duplicated between a project and the plugin; hook placement check.
+- Optional remote build machine helper (`machines.remote.enabled`); configurable extra hosts for the API secret
+  echo guard (`api_secret_echo_guard.extra_hosts`).
+- Project configuration in `.claude/orchestra.json` with environment overrides.
+- Confidence labels: canon `CONFIRMED` / `INFERENCE` / `ASSUMPTION` (`INFERRED` / `ASSUMED` are synonyms); the Russian
+  forms are always accepted.
+- The ladder report folds the legacy Russian "user/other" category into the English one.
+- Executor report format is English; the Russian status words, fields and "Where we stopped" heading are accepted as synonyms.
+- Default `language` is `en`; CI workflow, `CONTRIBUTING.md`, `SECURITY.md`, issue and pull request templates.
+
+## 0.1 - 0.7
+
+Internal development.

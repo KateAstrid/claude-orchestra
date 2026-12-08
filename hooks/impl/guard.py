@@ -1,0 +1,715 @@
+#!/usr/bin/env python
+"""Command guard (PreToolUse, Bash|PowerShell): shared part of the validator.
+
+Blocks (exit 2, JSON {"decision":"block","reason":...} on stderr):
+  1) destructive git: reset --hard, rebase, any --force / -f on push, checkout -f, clean -f, branch -D ...;
+  2) recursive deletion (rm -r, Remove-Item -Recurse, rd /s, del /s): only inside the roots of hooks.delete_allow_file
+     (absolute paths, no variables);
+  3) writing, moving or deleting model files (hooks.model_extensions) outside hooks.model_exempt_dirs, except the exact
+     own test files of the registry (`<paths.state_dir>/own-test-files.txt`), and any mask or variable path there;
+  4) skipping git hooks (--no-verify, commit -n, core.hooksPath), endless streams, disk and reboot commands,
+     deletion by selection, remote commands; see destructive_findings().
+Commands are parsed into words by cmdparse.py (quotes removed, wrappers sh -c / cmd /c / powershell -c / eval / ssh
+expanded), so the checks see the same words that the shell runs. Parsing is linear in the length of the command.
+
+Input: JSON on stdin, field tool_input.command. Fail-open: any parse error -> allow (exit 0).
+  5) writes from shell into tracked git files (guard.shell_repo_writes, off by default): shell_repo_writes.py.
+Project rules beyond this (for example, a ban on shell writes into code files) - through keys or in project hooks.
+"""
+from __future__ import annotations
+
+import json
+import os
+import posixpath
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import cmdparse  # noqa: E402  (linear tokenizer: words, quotes, wrappers)
+import deletion  # noqa: E402  (deletion rules: remote:, masks, own test-file registry)
+import shell_repo_writes  # noqa: E402  (shell writes into tracked git files; guard.shell_repo_writes)
+import guard_decision  # noqa: E402  (ask / deny output for decisions left to the owner)
+import owner_approval  # noqa: E402  (the owner's recent yes in chat: evidence for the marker, 0.10.23)
+
+MAX_COMMAND_CHARS = 65536  # a longer command is refused without parsing (the parser is linear; this bounds the work)
+# The model does not write the protected settings from shell either (Edit/Write: class_start_guard.py)
+PROTECTED_FILE = re.compile(r"orchestra\.json|delete-allow\.txt|own-test-files\.txt|presence\.json|public_review\.jsonl", re.I)
+
+
+def norm(p: str) -> str:
+    return p.replace("\\", "/").rstrip("/").lower()
+
+
+def read_lines(path: Path) -> list[str]:
+    try:
+        return [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.strip().startswith("#")]
+    except Exception:
+        return []
+
+
+def own_registry_path(cfg) -> Path:
+    """hooks.own_test_registry; empty - <paths.state_dir>/own-test-files.txt."""
+    if str(cfg.get("hooks.own_test_registry")).strip():
+        return cfg.path("hooks.own_test_registry")
+    return cfg.path("paths.state_dir") / "own-test-files.txt"
+
+
+def block(reason: str) -> tuple[bool, str]:
+    return False, reason
+
+
+def _lng(tok: str, full: str, minlen: int) -> bool:
+    """tok is a long option `full` or its unambiguous abbreviation of at least minlen characters (git accepts those)."""
+    key = tok.split("=", 1)[0]
+    return key.startswith("--") and len(key) >= minlen and (full.startswith(key) or key.startswith(full))
+
+
+def _short(tok: str, letters: str) -> bool:
+    """tok is a short option cluster (-f, -fdx, -uf) containing one of the letters."""
+    return tok.startswith("-") and not tok.startswith("--") and any(ch in letters for ch in tok[1:].split("=", 1)[0])
+
+
+# --- git
+GIT_GLOBAL_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env",
+                  "--super-prefix"}
+HOOK_SKIP_SUBS = {"commit", "merge", "push", "am", "cherry-pick", "revert", "rebase"}
+SHORT_WITH_VALUE = set("mFCcuSt")  # commit options that take a value: the rest of the cluster is that value
+MSG_OPTS = {"-m", "-F", "--message", "--file", "-t", "--template"}
+REMOTE_DELETE_TEXT = "git push --delete (deleting a branch on the remote repository)"
+
+
+def _git_parts(args: list) -> tuple[str, list, list[str]]:
+    """(subcommand, words after it, -c settings) of a git invocation (args - the words after `git`)."""
+    i, configs = 0, []
+    while i < len(args) and args[i][0].startswith("-"):
+        t = args[i][0]
+        if t in GIT_GLOBAL_ARG and i + 1 < len(args):
+            if t == "-c":
+                configs.append(args[i + 1][0])
+            i += 2
+        else:
+            i += 1
+    if i >= len(args):
+        return "", [], configs
+    return args[i][0], args[i + 1:], configs
+
+
+def git_findings(args: list, allow_remote_delete: bool = False) -> list[str]:
+    sub, sargs, configs = _git_parts(args)
+    found: list[str] = []
+    for c in configs:  # an alias runs its value as a git command: check the value too
+        key, _, value = c.partition("=")
+        if key.lower().startswith("alias."):
+            found += [f"alias {key[6:]} -> " + x for x in destructive_findings("git " + value, allow_remote_delete)]
+    flags = []
+    for w in sargs:
+        if w[0] == "--":
+            break
+        flags.append(w[0])
+    paths = [w[0] for w in sargs]
+    force = any(_short(f, "f") or _lng(f, "--force", 5) for f in flags)
+    if sub == "reset" and any(_lng(f, "--hard", 4) or _lng(f, "--merge", 4) or _lng(f, "--keep", 4) for f in flags):
+        found.append("git reset --hard (or --merge / --keep)")
+    elif sub == "rebase" and not any(_lng(f, "--" + w, 4) for f in flags for w in ("abort", "continue", "skip", "quit")):
+        found.append("git rebase")
+    elif sub == "push":
+        if any(_lng(f, "--force", 5) or _lng(f, "--mirror", 6) or _short(f, "f") for f in flags) or \
+                any(p.startswith("+") for p in paths):
+            found.append("git push that overwrites a branch (--force / -f / +refspec / --mirror)")
+        if any(_lng(f, "--delete", 5) or _short(f, "d") for f in flags) or any(p.startswith(":") and len(p) > 1
+                                                                                for p in paths):
+            if not allow_remote_delete:
+                found.append(REMOTE_DELETE_TEXT)
+    elif sub == "clean" and force:
+        found.append("git clean -f")
+    elif sub in ("checkout", "restore", "switch"):
+        if sub != "restore" and force:
+            found.append(f"git {sub} --force (discards local changes)")
+        # restore --staged only changes the index: it does not revert the work tree
+        staged_only = (sub == "restore" and any(_lng(f, "--staged", 3) or _short(f, "S") for f in flags)
+                       and not any(_lng(f, "--worktree", 3) or _short(f, "W") for f in flags))
+        if not staged_only and sub != "switch" and any(p in (".", "./", ":", ":/", "*") or p.startswith(":/") for p in paths):
+            found.append("revert of all uncommitted changes")
+    elif sub == "branch":
+        if any(_short(f, "D") for f in flags) or (force and any(_short(f, "d") or _lng(f, "--delete", 5)
+                                                               for f in flags)):
+            found.append("git branch -D")
+    elif sub == "stash" and sargs and sargs[0][0] in ("drop", "clear"):
+        found.append("git stash drop/clear")
+    elif sub in ("filter-branch", "filter-repo"):
+        found.append("git history rewrite")
+    return found
+
+
+# --- non-git destructive commands
+LOOKUP_NAMES = {"grep", "egrep", "rg", "findstr", "select-string", "sls", "echo", "printf", "write-host",
+                "write-output", "cat", "type", "less", "head", "tail", "man", "which", "get-help", "get-command"}
+DISK_HOST = re.compile(r"\b(?:Format-Volume|Clear-Disk|diskpart|mkfs(?:\.\w+)?|Restart-Computer|Stop-Computer)\b|"
+                       r"\bshutdown(?:\.exe)?\s+[-/][rshHpP]\b|\bof=/dev/(?:sd|nvme|hd|xvd|mmcblk|r?disk)|"
+                       + re.escape(r"\\.\PhysicalDrive"), re.I)
+DEV_TARGET = re.compile(r"^(?:/dev/(?:sd|nvme|hd|xvd|mmcblk|r?disk)|" + re.escape(r"\\.\PhysicalDrive") + ")", re.I)
+REMOTE_CALL = re.compile(r"(?<![\w./~-])ssh(?:\.exe)?\s+\S|\b(?:Invoke-Command|Enter-PSSession)\b", re.I)
+# the ssh call and its arguments: up to the next separator outside quotes (`ssh h uptime; pkill x` runs pkill here)
+REMOTE_SEG = re.compile(r"(?<![\w./~-])ssh(?:\.exe)?\s+(?:\"[^\"\n]*\"|'[^'\n]*'|[^;&|\n\"'])*", re.I)
+SHELL_NAME = re.compile(r"powershell(?:\.exe)?|pwsh|bash|sh|cmd|wsl|ssh", re.I)
+REMOTE_VERBS = [
+    re.compile(r"\bsystemctl\s+(?:--user\s+)?(?:restart|stop|disable|mask|kill|reboot|poweroff)\b"),
+    re.compile(r"\bservice\s+\S+\s+(?:restart|stop)\b"),
+    re.compile(r"\bdocker\s+(?:restart|stop|kill|rm|rmi)\b|"
+               r"\bdocker(?:\s+compose|-compose)\b[^|;&\n]*?\s(?:restart|stop|kill|rm|down)\b"),
+    re.compile(r"\bdocker\s+(?:system|volume|image|container|network)\s+(?:prune|rm)\b"),
+    re.compile(r"(?:^|[;&'\"]|\bsudo(?:\s+-\w+)*)\s*(?:reboot|poweroff|halt|shutdown)(?![\w|)-])"),
+    re.compile(r"(?<![\w-])(?:pkill|killall)(?![\w-])|\bkill\s+-(?:9|KILL)\b"),
+    re.compile(r"\bufw\s+(?:deny|reject|enable|disable|delete|reset|limit)\b|\biptables\s+-[ADIFX]\b|"
+               r"\bnft\s+(?:add|delete|flush|insert)\b"),
+    re.compile(r"\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX)|TRUNCATE|DELETE\s+FROM)\b", re.I),
+    re.compile(r"\bpatronictl\b.*?\b(?:restart|reload|failover|switchover|reinit|remove|pause)\b|"
+               r"\bpg_ctl(?:cluster)?\b.*?\b(?:stop|restart)\b"),
+]
+# deletion by selection: nobody saw the file names
+PIPED_DELETE = re.compile(r"\|\s*(?:Remove-Item|ri|rm|del)(?=[\s\"')|;&]|$)|"
+                          r"\|\s*(?:ForEach-Object|%)\s*\{[^}]*\bRemove-Item\b|"
+                          r"\bxargs\b[^|;&\n]*?\brm\b|\bfind\b[^|;&\n]*?\s(?:-delete\b|-exec(?:dir)?\s+rm\b)", re.I)
+# a flag that makes a command destructive; a variable holding such a flag is refused
+DANGER_FLAG = re.compile(r"(?:^|\s)-[a-zA-Z]*[rR][a-zA-Z]*(?=\s|$)|--recursive|--no-verify|--no-post-rewrite|--force|"
+                         r"--hard|-Recurse|\bhookspath\b|\bRemove-Item\b|\brm\b", re.I)
+RECURSIVE_NAMES = {"rm", "rmdir", "rd", "del", "erase", "remove-item", "ri"}
+
+
+def _is_recursive(name: str, args: list) -> bool:
+    texts = [w[0] for w in args]
+    if name == "rm":
+        for t in texts:
+            if t.startswith("--"):
+                if _lng(t, "--recursive", 3):
+                    return True
+            elif t.startswith("-") and len(t) > 1:
+                if len(t) <= 4 and t[1:].isalpha():  # a short cluster: -r, -rf, -fr, -vrf
+                    if "r" in t[1:] or "R" in t[1:]:
+                        return True
+                elif "-recurse".startswith(t.lower()):  # PowerShell -Recurse, -Rec
+                    return True
+        return False
+    if name in ("rmdir", "rd", "del", "erase"):
+        return any(t.lower() == "/s" for t in texts)
+    if name in ("remove-item", "ri"):
+        return any(t.startswith("-") and len(t) >= 2 and "-recurse".startswith(t.lower()) for t in texts)
+    return False
+
+
+def _has_recursive(pipes) -> bool:
+    return any(_is_recursive(name, args) for pipe in pipes for stage in pipe
+               for name, args, _ in [cmdparse.head_args(stage)] if name in RECURSIVE_NAMES)
+
+
+def destructive_findings(cmd: str, allow_remote_delete: bool = False) -> list[str]:
+    """What in the command is irreversible: git rewrite and revert, disk, reboot, remote services, deletion by
+    selection, hook skipping (via git_findings), a variable with a dangerous flag, an opaque (too nested) command."""
+    found: list[str] = []
+    for pipe in cmdparse.expand(cmd):
+        for stage in pipe:
+            name, args, dyn_head = cmdparse.head_args(stage)
+            for w in stage:
+                if not cmdparse.ASSIGN.match(w[0]):
+                    break
+                if DANGER_FLAG.search(w[0].split("=", 1)[1]):
+                    found.append("variable with a destructive flag: " + w[0])
+            if name == cmdparse.OPAQUE:
+                found.append("command that cannot be read (nested too deep or encoded)")
+                continue
+            if dyn_head and any(DANGER_FLAG.search(w[0]) for w in args):
+                found.append("variable as a command with a destructive flag")
+            if any(w[2] and DEV_TARGET.match(w[0]) for w in stage):
+                found.append("write to a disk device")
+            if name == "git":
+                found += git_findings(args, allow_remote_delete)
+            elif name not in LOOKUP_NAMES and DISK_HOST.search(" ".join(w[0] for w in stage)):
+                found.append("disk operation or machine reboot")
+    # A command inside a shell (powershell -Command "...", bash -c, ssh) - all its text is the command; in a plain
+    # line, quotes are a search pattern (grep "| Remove-Item") and are not counted.
+    # the whole text counts only when a shell runs it (the command NAME is a shell, not a `.sh` file in a path)
+    wrapped = any(SHELL_NAME.fullmatch(cmdparse.head_args(st)[0] or "") for p in cmdparse.expand(cmd) for st in p)
+    text = cmd if wrapped else re.sub(r'"[^"\n]*"|\'[^\'\n]*\'', '""', cmd)
+    if PIPED_DELETE.search(text):
+        found.append("deletion by selection: file names not seen, first print and review the list")
+    if REMOTE_CALL.search(cmd):
+        segs = [m.group(0) for m in REMOTE_SEG.finditer(cmd)]
+        if re.search(r"\b(?:Invoke-Command|Enter-PSSession)\b", cmd, re.I):
+            segs.append(cmd)
+        for seg in segs:
+            found += ["on remote host: " + m.group(0).strip() for rx in REMOTE_VERBS for m in [rx.search(seg)] if m]
+    return list(dict.fromkeys(found))
+
+
+# cat > file <<'EOF' ... EOF (and tee): the heredoc body is written to a file, not executed - its text is not checked
+HEREDOC_TO_FILE = re.compile(r"(?:^|[;&(]\s*)(?:cat\b|tee\b)[^\n|]*<<-?\s*(['\"]?)(\w+)\1[^\n|]*\n"
+                             r".*?^[ \t]*\2[ \t]*$", re.M | re.S)
+HEREDOC_ANY = re.compile(r"(<<-?\s*([\"']?)(\w+)\2[^\n]*)\n.*?(?:\n\s*\3\b[^\n]*|\Z)", re.S)
+
+
+# --- files with secret names in folders that a deletion will touch (moved from destructive_command_guard, 0.7.0)
+OWNER_APPROVED = re.compile(r"#\s*owner-approved\b")
+SECRET_NAME = re.compile(r"^\.env(?:\..+)?$|\.(?:pem|key|pfx|p12|ppk|kdbx)$|^id_(?:rsa|ed25519|ecdsa)$", re.I)
+SECRET_WORD = re.compile(r"(?:^|[._-])(?:creds?|credentials?|secrets?|passwords?|passwd|tokens?|api[_-]?keys?)(?:[._-]|$)",
+                         re.I)
+SECRET_WORD_EXT = ("", ".txt", ".json", ".env", ".ini", ".yaml", ".yml", ".toml", ".conf", ".cfg", ".xml", ".csv")
+SAMPLE_NAME = re.compile(r"\.(?:example|sample|template)(?:\.|$)|^cacert\.pem$", re.I)
+WALK_SKIP = {"node_modules", "site-packages", "__pycache__", ".git", "venv", ".venv"}
+WALK_LIMIT = 100000
+
+
+def secret_name(name: str) -> bool:
+    if SAMPLE_NAME.search(name):
+        return False
+    stem, ext = os.path.splitext(name)
+    return bool(SECRET_NAME.search(name) or (ext.lower() in SECRET_WORD_EXT and SECRET_WORD.search(stem)))
+
+
+def secret_files_in_targets(cmd: str) -> list[str]:
+    """Secret-named files inside recursive-deletion folders that the command does not name explicitly."""
+    if not _has_recursive(cmdparse.expand(cmd)):
+        return []
+    roots = [w[0] for pipe in cmdparse.expand(cmd) for stage in pipe for w in stage
+             if w[0].startswith("/") or re.match(r"^[A-Za-z]:[\\/]", w[0]) or w[0].startswith("~")]
+    text, found, left = cmd.lower(), [], WALK_LIMIT
+    for root in roots:
+        root = os.path.expanduser(root.replace("\\", "/"))
+        if not os.path.isdir(root):
+            continue
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d.lower() not in WALK_SKIP]
+            left -= len(files) + 1
+            if left < 0:
+                return found
+            found += [os.path.join(folder, f) for f in files
+                      if secret_name(f) and os.path.splitext(f)[0].lower() not in text]
+    return found
+
+
+HP = r"core\.hookspath"
+HOOKSPATH_C = re.compile(r"\bgit\b[^|;&\n]*?\s(?:-c\s*|--config-env[=\s]\s*)[\"']?" + HP, re.I)
+HOOKSPATH_ENV = re.compile(r"\bGIT_CONFIG_(?:PARAMETERS|KEY_\d+)\b[^\n]*?hookspath", re.I)
+HOOKSPATH_CFG = re.compile(r"\bgit\b[^|;&\n]*?\sconfig\b([^|;&\n]*)", re.I)
+CFG_READ = re.compile(r"\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l|--show-origin|--show-scope)\b", re.I)
+
+
+def hookspath_override(cmd: str) -> bool:
+    """True if the command sets, changes or removes core.hooksPath (a way around git hooks). Reads are allowed."""
+    if HOOKSPATH_C.search(cmd) or HOOKSPATH_ENV.search(cmd):
+        return True
+    for m in HOOKSPATH_CFG.finditer(cmd):
+        args = m.group(1)
+        k = re.search(HP, args, re.I)
+        if not k or CFG_READ.search(" " + args):
+            continue
+        if re.search(r"\s--unset(?:-all)?\b", " " + args, re.I):
+            return True
+        if re.match(r"[\"']?\s+\S", args[k.end():]):  # a value (even an empty "") follows the key: a write
+            return True
+    return False
+
+
+def _value_position(args: list, k: int) -> bool:
+    """A substituted word at args[k] is a value, not a flag: the message of -m / -am / -F (a short cluster whose last
+    letter takes the value), or a positional after a remote or a path (`git push origin "$BRANCH"`). The subcommand
+    (k == 0) and a word after a value-less flag (`git commit -a $X`) may hold `--no-verify`, so they stay refused."""
+    if k == 0:
+        return False
+    prev = args[k - 1][0]
+    if prev in MSG_OPTS or re.fullmatch(r"-[A-Za-z]*[mFt]", prev):
+        return True
+    return k >= 2 and not prev.startswith("-")
+
+
+def hooks_skipped(cmd: str) -> bool:
+    """True if a git command skips hooks: --no-verify (or --no-post-rewrite) on a hook-running subcommand,
+    `git commit -n` (clustered too), or a variable / substitution in such a command. Quoted text is a message, not a
+    flag; after `--` nothing is a flag."""
+    for pipe in cmdparse.expand(cmd):
+        for stage in pipe:
+            name, args, _ = cmdparse.head_args(stage)
+            if name != "git":
+                continue
+            sub, sargs, _ = _git_parts(args)
+            if sub not in HOOK_SKIP_SUBS:
+                continue
+            for k, (t, dyn, _) in enumerate(args):
+                if dyn and t[:1] in ("$", "`") and not _value_position(args, k):
+                    return True
+            for w in sargs:
+                t = w[0]
+                if t == "--":
+                    break
+                if _lng(t, "--no-verify", 6) or _lng(t, "--no-post-rewrite", 9):
+                    return True
+                if sub == "commit" and t.startswith("-") and not t.startswith("--"):
+                    for ch in t[1:]:
+                        if ch == "n":
+                            return True
+                        if ch in SHORT_WITH_VALUE:
+                            break
+    return False
+
+
+# Unbounded streams (0.10.2): a command that reads an endless source (/dev/zero, /dev/urandom, /dev/random, `yes`)
+# without a limiter in its own pipeline. Incident: `tail -f /dev/zero` in Git Bash allocated about 2.7 GB per second
+# (8.3 GB in 3 s) because /dev/zero has no newline and tail buffers the whole stream; the commit limit ran out in a minute.
+ENDLESS_DEV = re.compile(r"^(?:if=)?/dev/(?:zero|urandom|random)$")
+ECHO_LIKE = {"echo", "printf", "write-host", "write-output"}
+# receivers of `yes |` that end by themselves (package managers answer `yes` and exit); any other reader is refused
+FINITE_RECEIVERS = {"pip", "pip3", "npm", "pnpm", "yarn", "uv", "pipx", "apt", "apt-get", "dnf", "winget", "choco",
+                    "brew", "cargo"}
+ENDLESS_TEXT = ("an unbounded stream (/dev/zero, /dev/urandom, /dev/random or yes) is read without a limit. "
+                "An unbounded stream such as `tail -f /dev/zero` allocates about 2.7 GB per second and exhausts the commit limit "
+                "in under a minute. Bound it instead: `head -c N /dev/zero` or `dd if=/dev/zero bs=1M count=N`. "
+                "To keep a pipe's stdin open, use `sleep 86400 | <command>`.")
+
+
+def _limited(stage: list) -> bool:
+    name, args, _ = cmdparse.head_args(stage)
+    texts = [w[0] for w in args]
+    if name == "head" and any(t.startswith("-") for t in texts):
+        return True
+    return any(re.match(r"^count=\d", t) for t in texts)
+
+
+def endless_stream(cmd: str) -> bool:
+    """True when a pipeline reads an unbounded stream with no limiter, or `yes` feeds a reader that never ends.
+
+    Quoted text and heredoc bodies are not commands, so an echo or a heredoc that mentions the device is allowed.
+    `yes | <command>` is allowed unless the reader is tail, cat or tac (or nothing); the reader must end by itself.
+    """
+    text = HEREDOC_ANY.sub(lambda m: m.group(1) + "\n", cmd)
+    for pipe in cmdparse.expand(text):
+        limited = any(_limited(stage) for stage in pipe)
+        for k, stage in enumerate(pipe):
+            name, args, _ = cmdparse.head_args(stage)
+            if name == "yes":  # `yes | <receiver>` is fine when the receiver ends by itself
+                nxt = cmdparse.head_args(pipe[k + 1])[0] if k + 1 < len(pipe) else ""
+                if k + 1 >= len(pipe) or not (nxt in FINITE_RECEIVERS or nxt == "head"):
+                    return True
+            if name in ECHO_LIKE:
+                continue
+            if not limited and any(ENDLESS_DEV.match(w[0]) for w in stage):
+                return True
+    return False
+
+
+# --- model files
+WRITE_NAMES = {"rm", "del", "erase", "remove-item", "ri", "rd", "rmdir", "mv", "move", "move-item", "mi", "ren",
+               "rename", "rename-item", "rni", "dd", "truncate", "install", "unlink", "shred", "tee", "ln", "rsync",
+               "set-content", "add-content", "out-file", "clear-content", "chmod", "chown", "tar", "zip", "7z",
+               "xcopy", "robocopy"}
+COPY_NAMES = {"cp", "copy", "copy-item"}  # only the destination (last word) is written
+DELETE_NAMES = {"rm", "del", "erase", "remove-item", "ri"}
+INTERP_NAMES = {"python", "python3", "py", "node", "perl", "ruby", "pwsh", "powershell"}
+WRITE_CODE = re.compile(r"remove|unlink|rename|replace|rmtree|truncate|write|rmdir|Remove-Item|Copy-Item|"
+                        r"Move-Item|Set-Content|Out-File|Add-Content|Delete|open\([^)]*['\"][wax]", re.I)
+
+
+def _targets(name: str, args: list, stage: list) -> list[tuple[str, bool]]:
+    """(text, dyn) of the words that the command writes, moves or deletes."""
+    out = [(w[0], w[1]) for w in stage if w[2]]  # redirection targets: > file
+    texts = [w[0] for w in args]
+    if name in COPY_NAMES:
+        if args:
+            out.append((args[-1][0], args[-1][1]))
+    elif name in WRITE_NAMES:
+        out += [(w[0], w[1]) for w in args]
+    elif name == "sed" and any(t.startswith("-i") or t == "--in-place" for t in texts):
+        out += _sed_files(args)
+    elif name in ("curl", "wget"):
+        out += _download_targets(name, args)  # only the value of the output option is written (not the URL)
+    elif name in INTERP_NAMES:
+        for k, w in enumerate(args[:-1]):
+            if re.fullmatch(r"-(?:c|command)", w[0], re.I):
+                if WRITE_CODE.search(args[k + 1][0]):
+                    out.append((args[k + 1][0], args[k + 1][1]))
+                break
+    return out
+
+
+def _download_targets(name: str, args: list) -> list[tuple[str, bool]]:
+    """The file that curl -o / --output or wget -O / --output-document writes (value after the option, or attached)."""
+    letter = "o" if name == "curl" else "O"
+    long_opt = "--output" if name == "curl" else "--output-document"
+    out, k = [], 0
+    while k < len(args):
+        t, dyn = args[k][0], args[k][1]
+        if t == long_opt and k + 1 < len(args):
+            out.append((args[k + 1][0], args[k + 1][1]))
+            k += 2
+            continue
+        if t.startswith(long_opt + "="):
+            out.append((t[len(long_opt) + 1:], dyn))
+        else:
+            m = re.fullmatch(r"-[A-Za-z]*?" + letter + r"(.*)", t)  # -o FILE, -oFILE, -so FILE, -sLo FILE
+            if m and not t.startswith("--"):
+                if m.group(1):
+                    out.append((m.group(1), dyn))
+                elif k + 1 < len(args):
+                    out.append((args[k + 1][0], args[k + 1][1]))
+                    k += 2
+                    continue
+        k += 1
+    return out
+
+
+def _sed_files(args: list) -> list[tuple[str, bool]]:
+    """The files of `sed -i`: the words after the script (the script is the first word unless -e/-f gives it).
+    The script is not a path: a `*` of a regex (markdown bold) is no mask (0.10.23, false ban on morning.md)."""
+    files, has_script, skip = [], False, False
+    for w in args:
+        t = w[0]
+        if skip:
+            skip = False
+            continue
+        if t in ("-e", "-f", "--expression", "--file"):
+            has_script, skip = True, True
+            continue
+        if re.match(r"(?:--expression|--file)=|-[ef]\S", t):
+            has_script = True
+            continue
+        if t.startswith("-") and t != "-":
+            continue  # -i, -n, -E, -r, -s
+        if not has_script:
+            has_script = True  # the script word
+            continue
+        files.append((w[0], w[1]))
+    return files
+
+
+def _last_ext(raw: str) -> str | None:
+    """Literal extension of the last path segment (`out.txt` -> `txt`); None when there is none."""
+    m = re.search(r"\.([A-Za-z0-9]+)$", re.split(r"[\\/]", raw)[-1])
+    return m.group(1).lower() if m else None
+
+
+def _may_be_model(raw: str, exts: list[str]) -> bool:
+    """A mask or a variable path may name a model file only when its extension is a model extension or unknown:
+    `*.o`, `$TMP/out.txt` do not, `*`, `*.*`, `$DIR/model` and `build/*` do (false bans on temp folders otherwise)."""
+    if not exts:
+        return True
+    ext = _last_ext(raw)
+    if ext is None or re.search(r"[*?\[]", ext):
+        return True
+    return ext in {e.lower() for e in exts}
+
+
+def _path_hit(tok: str, dyn: bool, ext_re, protected: list[str], exempt: list[str], exts: list[str] | None = None) -> bool:
+    """True if a written target is a model file, a mask or a variable path outside the exempt folders, or anything
+    inside a protected folder (hooks.protected_dirs)."""
+    raw = tok.strip()
+    if not raw or raw.startswith("-"):
+        return False
+    np = posixpath.normpath(norm(raw)) if raw else ""  # `..` is resolved before the comparison
+    if any(p and p in np for p in protected):
+        return True
+    if any(f"/{e}/" in f"/{np}/" for e in exempt):
+        return False
+    model = ext_re is not None and ext_re.search(raw) is not None
+    mask = re.search(r"[*?]", raw) is not None and _may_be_model(raw, exts or [])
+    variable = dyn and "/" in raw and _may_be_model(raw, exts or [])
+    return model or mask or variable
+
+
+def secret_block_reason(secrets: list[str]) -> str:
+    return ("a folder the deletion will touch contains files with secret names: " + "; ".join(secrets[:10]) +
+            ". Move such a file to a password manager, or name it in the command as an exception; "
+            "the owner-approved marker does not lift this ban.")
+
+
+OWN_REGISTRY = re.compile(r"own-test-files\.txt", re.I)
+PROTECTED_OTHER = re.compile(r"orchestra\.json|delete-allow\.txt|presence\.json", re.I)
+DELETE_ARG_NAMES = DELETE_NAMES | {"rmdir", "rd"}
+
+
+def _model_words(cmd: str, cfg) -> list[str]:
+    """Words of the command with a model extension (hooks.model_extensions) - the paths the owner must have named."""
+    exts = [e.strip().lstrip(".") for e in cfg.get("hooks.model_extensions") if e.strip().lstrip(".")]
+    if not exts:
+        return []
+    word = re.compile(r"[^\s\"'`;|&<>]*\.(?:" + "|".join(re.escape(e) for e in exts) + r")(?![\w])", re.I)
+    return list(dict.fromkeys(m.group(0) for m in word.finditer(cmd)))
+
+
+def _delete_args(pipes) -> list[str]:
+    """Targets of the deletion commands (rm, Remove-Item, rd ...) of a parsed command, without flags."""
+    out: list[str] = []
+    for pipe in pipes:
+        for stage in pipe:
+            name, args, _ = cmdparse.head_args(stage)
+            if name in DELETE_ARG_NAMES:
+                out += [w[0] for w in args if w[0] and not w[0].startswith("-")]
+    return list(dict.fromkeys(out))
+
+
+HEREDOC_BODY = re.compile(r"<<-?\s*([\"']?)(\w+)\1[^\n]*\n(.*?)(?:^[ \t]*\2[ \t]*$|\Z)", re.M | re.S)
+ASK_PREFIX = "[ask] "  # check() returns (True, ASK_PREFIX + text): allowed by the owner's yes, confirmed in the window
+
+
+def bypass_mode(payload: dict | None) -> bool:
+    return guard_decision.bypass(payload)
+
+
+def _protected_writes(raw_cmd: str, pipes) -> list[str]:
+    """Write targets (or code bodies) that name a protected setting: redirects, tee, cp, sed -i, interpreter code
+    with a write call, git checkout/restore of the file. The name alone does not count (grep, cat, diff read)."""
+    hits: list[str] = []
+    interpreter = False
+    for pipe in pipes:
+        for stage in pipe:
+            name, args, _ = cmdparse.head_args(stage)
+            interpreter = interpreter or name in INTERP_NAMES
+            hits += [tok for tok, _dyn in _targets(name, args, stage) if PROTECTED_FILE.search(tok)]
+            if name == "git":
+                sub, sargs, _ = _git_parts(args)
+                if sub in ("checkout", "restore"):
+                    hits += [w[0] for w in sargs if PROTECTED_FILE.search(w[0])]
+    if interpreter:  # code of a heredoc: `python - <<EOF ... open('orchestra.json', 'w') ... EOF`
+        for m in HEREDOC_BODY.finditer(raw_cmd):
+            body = m.group(3)
+            if WRITE_CODE.search(body) and PROTECTED_FILE.search(body):
+                hits.append(body)
+    return hits
+
+
+def check(cmd: str, cfg, cwd: str | None = None, payload: dict | None = None) -> tuple[bool, str]:
+    """(allowed, reason). cfg - a config.Config instance; cwd - session folder (default: current directory);
+    payload - the hook input (transcript_path for the owner's approval evidence)."""
+    if len(cmd) > MAX_COMMAND_CHARS:
+        return block(f"the command is longer than {MAX_COMMAND_CHARS} characters: split it into several commands")
+    raw_cmd = cmd  # before heredoc stripping: the `cat <<EOF > file` write is checked by shell_repo_writes
+    cmd = HEREDOC_TO_FILE.sub("", cmd)
+    secrets = secret_files_in_targets(cmd)
+    if secrets:
+        return block(secret_block_reason(secrets))
+    # Hard bans (git rewrite, prod, recursive deletion) are NOT lifted by the `# owner-approved` marker: the marker
+    # lifts only the "ask the owner" decisions in guard_decision.py (guard.owner_approved_bypass).
+    if endless_stream(raw_cmd):
+        return block(ENDLESS_TEXT)
+    if hookspath_override(cmd):
+        return block("overriding core.hooksPath bypasses the git hooks (same as --no-verify): -c core.hooksPath, "
+                     "git config core.hooksPath <value> or --unset, GIT_CONFIG_* with hooksPath are forbidden. "
+                     "Reading it (git config --get core.hooksPath) is allowed. Fix the hook instead, or ask the owner.")
+    if hooks_skipped(cmd):
+        return block("skipping git hooks is forbidden: --no-verify (and --no-post-rewrite) on commit, merge, push, am, "
+                     "cherry-pick, revert, rebase, and git commit -n. Fix what the hook reports, or ask the owner. "
+                     "A variable or substitution in such a git command is refused too. "
+                     "Mentioning the flag inside a quoted message or an echo/grep is allowed.")
+    marker = bool(OWNER_APPROVED.search(raw_cmd)) and bool(cfg.get("guard.owner_approved_bypass"))
+    pipes = cmdparse.expand(cmd)
+    lifted = False  # an owner's approval in the transcript lifts a ban of this command (consumed once, at the end)
+    # Protected settings are checked by their write targets, not by the raw text: `grep rm orchestra.json` reads.
+    protected_hits = _protected_writes(raw_cmd, pipes)
+    if protected_hits:
+        # Only the registry of own test files may be added from shell, and only with the owner's evidence (0.10.23):
+        # the marker, and every model path of the command named in the owner's recent approval.
+        registry_only = all(OWN_REGISTRY.search(h) and not PROTECTED_OTHER.search(h) for h in protected_hits)
+        model_paths = _model_words(cmd, cfg)
+        if not (marker and registry_only and model_paths and owner_approval.approved(payload, cfg, model_paths)):
+            return block("a protected orchestra-kit setting (orchestra.json, delete-allow.txt, own-test-files.txt, "
+                         "presence.json) is not written from shell by the model: the owner edits it by hand. "
+                         "Name the exact change in chat and ask the owner.")
+        lifted = True
+    found = destructive_findings(cmd, bool(cfg.get("guard.allow_remote_branch_delete")))
+    if found:
+        git_found = [f for f in found if f.startswith("git")]
+        if git_found:
+            return block("destructive git commands (reset --hard / rebase / force push) require explicit approval: "
+                         + "; ".join(git_found) + ". Show the command and ask first.")
+        return block("irreversible or prod-affecting action: " + "; ".join(found) + ". Only the user runs such an "
+                     "action, after an explicit 'yes' for this very action; for mass operations, do one object first.")
+
+    if _has_recursive(pipes):
+        # the owner's recent approval naming every deleted path lifts the ban (owner_approval.py), like the marker
+        # of a model file below; the hard bans above are not lifted
+        recursive_ok = deletion.recursive_allowed(cmd, read_lines(cfg.path("hooks.delete_allow_file")))
+        if not recursive_ok and marker:
+            named = _delete_args(pipes)
+            recursive_ok = bool(named) and owner_approval.approved(payload, cfg, named)
+            lifted = lifted or recursive_ok
+        if not recursive_ok:
+            return block("recursive deletion requires explicit user confirmation: name the exact paths and ask. "
+                         f"Approved roots are in {cfg.get('hooks.delete_allow_file')} (absolute paths, no variables).")
+
+    ext_list = [e.strip().lstrip(".") for e in cfg.get("hooks.model_extensions") if e.strip().lstrip(".")]
+    protected = [norm(x) for x in cfg.get("hooks.protected_dirs")]
+    if ext_list or protected:
+        ext_re = (re.compile(r"\.(?:" + "|".join(re.escape(e) for e in ext_list) + r")(?![\w])", re.I)
+                  if ext_list else None)
+        exempt = [norm(x) for x in cfg.get("hooks.model_exempt_dirs")]
+        reg_lines = read_lines(own_registry_path(cfg))
+        forbidden = list(cfg.get("hooks.own_test_forbidden"))
+        hits: list[str] = []
+        for pipe in pipes:
+            for stage in pipe:
+                name, args, _ = cmdparse.head_args(stage)
+                for tok, dyn in _targets(name, args, stage):
+                    if not _path_hit(tok, dyn, ext_re, protected, exempt, ext_list):
+                        continue
+                    if name in DELETE_NAMES and deletion.own_test_allowed(cmd, tok, reg_lines, forbidden, ext_list):
+                        continue
+                    hits.append(tok)
+        # the owner's own yes (owner_approval.py): the marker and every named path in his recent approval
+        if hits and not (marker and owner_approval.approved(payload, cfg, hits)):
+            return block("model files outside the allowed folders are read-only from shell (the user's source "
+                         "files and earlier results); masks and variable paths there too. The agent's own "
+                         "test file: add the exact path to "
+                         f"{cfg.get('paths.state_dir')}/own-test-files.txt (the owner's yes names it in chat), then "
+                         "delete it with a separate rm command. Or, after the owner's yes within "
+                         f"{cfg.get('guard.owner_approval_minutes')} minutes that names this exact path in chat, "
+                         "add the comment `# owner-approved` to the command.")
+        lifted = lifted or bool(hits)
+    if cfg.get("guard.shell_repo_writes"):
+        hit = shell_repo_writes.find_write(raw_cmd, cwd or os.getcwd(), cfg.project_dir,
+                                           list(cfg.get("guard.shell_repo_writes_exempt")))
+        if hit:
+            return block(hit)
+    if lifted:
+        # the owner's yes lifts this command once: the evidence is spent (a second command needs a new yes)
+        owner_approval.consume(payload, cfg)
+        if not bypass_mode(payload):
+            # outside bypassPermissions the native confirmation window is the owner's answer to this command
+            return True, ASK_PREFIX + "the owner's yes in chat names this action: confirm it in the window"
+    return True, ""
+
+
+def main() -> int:
+    try:
+        from config import load  # noqa: E402
+        data = json.loads(sys.stdin.buffer.read().decode('utf-8-sig', 'replace') or '{}')
+        cmd = (data.get("tool_input") or {}).get("command") or ""
+        if not cmd:
+            return 0
+        # Settings do not crash (0.7.3): a broken file or a foreign key - a warning on stderr; the guard works
+        # with the other values (built-in bans stay).
+        cfg = load()
+        ok, reason = check(cmd, cfg, str(data.get("cwd") or "") or None, data)
+        if ok and reason.startswith(ASK_PREFIX):
+            print(json.dumps(guard_decision.ask(reason[len(ASK_PREFIX):]), ensure_ascii=True))
+            return 0
+        if ok:
+            # interpreter writes into tracked git files: the owner decides (ask); not a hard ban.
+            # guard.interpreter_writes (default true): false - the ask rule is silent.
+            hit = None
+            if cfg.get("guard.interpreter_writes"):
+                hit = shell_repo_writes.find_interpreter_write(
+                    cmd, str(data.get("cwd") or "") or os.getcwd(), cfg.project_dir,
+                    list(cfg.get("guard.shell_repo_writes_exempt")))
+            if hit:
+                out = guard_decision.verdict(data, hit)
+                if out is not None:
+                    print(json.dumps(out, ensure_ascii=True))
+            return 0
+        print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=True), file=sys.stderr)
+        return 2
+    except Exception:
+        return 0  # fail-open
+
+
+if __name__ == "__main__":
+    sys.exit(main())
