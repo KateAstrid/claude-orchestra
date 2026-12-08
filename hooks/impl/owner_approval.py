@@ -132,6 +132,8 @@ def _approval_window(owner: str, words: list[str]) -> str | None:
             continue  # the approval word starts the line (a yes inside a later clause is no yes)
         if _negated(bare):
             continue
+        if PATH_WORD.search(line):
+            return line  # the approval line names its own paths: only they are approved, not the lines above
         above = [ln for ln in lines[:i] if ln.strip()][-PATH_ABOVE:]
         return "\n".join(above + [line])
     return None

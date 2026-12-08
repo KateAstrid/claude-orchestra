@@ -303,3 +303,13 @@ def test_approval_word_not_at_line_start_does_not_count(tmp_path):
     reply = "Файл D:/models/Archive/probe_box.stl\nсделай так, да удали его"
     tr = session(tmp_path, [("user", reply, 1)])
     assert shell_allowed(cfg, "rm -f 'D:/models/Archive/probe_box.stl'" + MARK, tr) is False
+
+
+def test_approval_line_with_its_own_path_approves_only_that_path(tmp_path):
+    cfg, _ = project(tmp_path)
+    reply = "D:/models/Archive/a.stl не трогай\nда, удали D:/models/Archive/b.stl"
+    tr = session(tmp_path, [("user", reply, 1)])
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/a.stl'" + MARK, tr) is False
+    assert shell_allowed(cfg, "rm -f 'D:/models/Archive/b.stl'" + MARK, tr) is True
+
+
