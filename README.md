@@ -1,3 +1,29 @@
+# Install with an AI agent
+
+Paste this into Claude Code:
+
+> Install the plugin from https://github.com/Reactobus/claude-orchestra for this project.
+
+Steps for the agent:
+
+1. Run `claude --version`. If it works, run:
+
+   ```
+   claude plugin marketplace add Reactobus/claude-orchestra
+   claude plugin install orchestra-kit@claude-orchestra --scope project
+   ```
+
+2. If the `claude` command is missing (for example, when Claude Code runs as an editor extension), ask the user to
+   type these two lines in the chat:
+
+   ```
+   /plugin marketplace add Reactobus/claude-orchestra
+   /plugin install orchestra-kit@claude-orchestra
+   ```
+
+3. Add `output/orchestrator/` to the project's `.gitignore`.
+4. Tell the user to run `/reload-plugins` (or open a new session) and then say "orchestrator, come".
+
 # Turn on auto-update
 
 Auto-update of a third-party marketplace is off by default. Add this object to `.claude/settings.json` of the project or to
